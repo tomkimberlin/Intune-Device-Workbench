@@ -789,30 +789,15 @@
             </ScrollViewer.Resources>
             <StackPanel Margin="0,0,16,0">
               <StackPanel>
-                <Grid>
+                <TextBlock x:Name="DetailDeviceName" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"/>
+                <Grid Margin="0,3,0,0">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <TextBlock x:Name="DetailDeviceName" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="DetailPrimaryUser" Foreground="#475569" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
                   <Border x:Name="HeaderComplianceBadge" Grid.Column="1" CornerRadius="9" Padding="6,3" Margin="8,0,0,0" VerticalAlignment="Center" Background="#F1F5F9" ToolTip="Compliance reported by Intune at the last inventory refresh; not a live health check.">
                     <TextBlock x:Name="HeaderComplianceText" Text="Unknown" FontSize="10.5" FontWeight="SemiBold" Foreground="#475569" AutomationProperties.Name="Compliance: Unknown"/>
                   </Border>
                 </Grid>
-                <TextBlock x:Name="DetailPrimaryUser" Foreground="#475569" FontSize="12" FontWeight="SemiBold" Margin="0,3,0,0" TextWrapping="Wrap"/>
                 <TextBlock x:Name="DetailUserPrincipalName" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
-              </StackPanel>
-
-              <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                <Border x:Name="DetailLapsBadge" Background="{StaticResource SuccessSoftBrush}" CornerRadius="11" Padding="8,4" HorizontalAlignment="Left">
-                  <StackPanel Orientation="Horizontal">
-                    <Ellipse x:Name="DetailLapsDot" Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="DetailLapsStatus" Foreground="{StaticResource SuccessBrush}" FontSize="11" FontWeight="SemiBold"/>
-                  </StackPanel>
-                </Border>
-                <Border x:Name="DetailBitLockerBadge" Background="{StaticResource PrimarySoftBrush}" CornerRadius="11" Padding="8,4" HorizontalAlignment="Left" Margin="6,0,0,0">
-                  <StackPanel Orientation="Horizontal">
-                    <Ellipse x:Name="DetailBitLockerDot" Width="7" Height="7" Fill="#2563EB" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="DetailBitLockerStatus" Foreground="#1D4ED8" FontSize="11" FontWeight="SemiBold"/>
-                  </StackPanel>
-                </Border>
               </StackPanel>
 
               <Grid Margin="0,11,0,0">
@@ -850,7 +835,7 @@
                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="13" Margin="0,10,0,0">
                   <StackPanel>
                     <TextBlock Text="LOCAL ADMINISTRATOR" Foreground="#64748B" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="AccountNameText" Text="Retrieved with password" Foreground="#334155" FontSize="13" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="AccountNameText" Text="Account name not loaded" Foreground="#334155" FontSize="13" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
                     <TextBlock x:Name="PasswordText" Text="••••••••••••••••" FontFamily="Cascadia Mono, Consolas" FontSize="18" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,10,0,0" TextWrapping="Wrap"/>
                     <Grid Margin="0,5,0,0">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -882,7 +867,7 @@
               </StackPanel>
 
               <StackPanel x:Name="BitLockerRecoveryPanel" Visibility="Collapsed">
-                <TextBlock Text="RECOVERY KEY" Foreground="#64748B" FontSize="9.5" FontWeight="Bold" Margin="0,11,0,6"/>
+                <TextBlock Text="RECOVERY KEY" Foreground="#64748B" FontSize="9.5" FontWeight="Bold" Margin="0,7,0,4"/>
                 <ComboBox x:Name="BitLockerKeySelector"
                           Style="{StaticResource RecoveryKeyPicker}"
                           TextSearch.TextPath="Id"
@@ -890,20 +875,20 @@
                           IsEnabled="False"
                           ToolTip="Choose a BitLocker recovery-key record"
                           AutomationProperties.Name="BitLocker recovery key record"/>
-                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="13,7" Margin="0,9,0,0">
+                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="13,6" Margin="0,5,0,0">
                   <StackPanel>
                     <Grid>
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                       <TextBlock x:Name="BitLockerVolumeText" Text="No recovery key" Foreground="#334155" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                       <TextBlock x:Name="BitLockerKeyIdText" Grid.Column="1" Foreground="#64748B" FontSize="10" FontFamily="Cascadia Mono, Consolas" Margin="8,0,0,0" VerticalAlignment="Center"/>
                     </Grid>
-                    <TextBlock x:Name="BitLockerKeyText" Text="••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"/>
+                    <TextBlock x:Name="BitLockerKeyText" Text="••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,7,0,0" TextWrapping="Wrap" LineHeight="19"/>
                     <Grid Margin="0,6,0,0">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                       <Ellipse x:Name="BitLockerStatusDot" Width="6" Height="6" Fill="#94A3B8" Margin="0,4,6,0" VerticalAlignment="Top"/>
                       <TextBlock x:Name="BitLockerCountdownText" Grid.Column="1" Text="Recovery key remains hidden until requested" Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap"/>
                     </Grid>
-                    <Grid Margin="0,9,0,0">
+                    <Grid Margin="0,7,0,0">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                       <TextBlock Text="Backed up" Foreground="#64748B" FontSize="10.5" VerticalAlignment="Center"/>
                       <TextBlock x:Name="BitLockerCreatedText" Grid.Column="1" Foreground="#334155" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>

@@ -7,6 +7,15 @@ pwsh.exe -NoLogo -NoProfile -File .\Tests\Test-IntuneDeviceWorkbench.ps1
 pwsh.exe -NoLogo -NoProfile -STA -File .\IntuneDeviceWorkbench.ps1 -DemoMode
 ```
 
+## Selected device identity and recovery status
+
+At 125% Windows display scaling, narrow the demo window to its minimum width.
+Compare the selected detail with the inventory row, switch recovery tabs, and
+confirm the copy and reveal controls remain reachable, including by scrolling.
+The detail name should wrap instead of requiring a hover. LAPS backup metadata
+and BitLocker key counts appear on their tabs; neither implies that a secret
+was read. Run the offline layout suite above for the shared-prefix name fixtures.
+
 ## Native clipboard regression test
 
 The offline suite never changes your clipboard. For a synthetic test session, this separate opt-in test overwrites it and runs the production demo copy, timer, close and simulated session callbacks against the real Windows clipboard:

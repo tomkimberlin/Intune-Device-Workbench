@@ -155,33 +155,55 @@ $script:RevealedSecretKind = $null
 
 # Real WPF layout and accessibility metadata, without showing a window or writing the clipboard.
 & {
-    foreach ($size in @(@(1100,680),@(1280,780),@(1600,900))) {
-        $layoutWindow=[System.Windows.Markup.XamlReader]::Parse($windowMarkup)
-        try {
-            $layoutWindow.FindName('DetailPanel').Visibility='Visible'
-            $layoutWindow.FindName('NoSelectionPanel').Visibility='Collapsed'
-            $layoutWindow.FindName('AuthOverlay').Visibility='Collapsed'
-            $name=$layoutWindow.FindName('DetailDeviceName'); $name.Text='DEMO-DEVICE-WITH-A-VERY-LONG-NAME'
-            $badge=$layoutWindow.FindName('HeaderComplianceBadge'); $badgeText=$layoutWindow.FindName('HeaderComplianceText')
-            $badgeText.Text='Not compliant'; $badgeText.FontSize=13.125
-            foreach ($tab in @('Laps','BitLocker')) {
-                $layoutWindow.FindName('LapsRecoveryPanel').Visibility=if($tab -eq 'Laps'){'Visible'}else{'Collapsed'}
-                $layoutWindow.FindName('BitLockerRecoveryPanel').Visibility=if($tab -eq 'BitLocker'){'Visible'}else{'Collapsed'}
+    foreach ($scale in @(1.0,1.25)) {
+        foreach ($size in @(@(1100,680),@(1280,780),@(1600,900))) {
+            $layoutWindow=[System.Windows.Markup.XamlReader]::Parse($windowMarkup)
+            try {
+                $layoutWindow.FindName('DetailPanel').Visibility='Visible'
+                $layoutWindow.FindName('NoSelectionPanel').Visibility='Collapsed'
+                $layoutWindow.FindName('AuthOverlay').Visibility='Collapsed'
+                $name=$layoutWindow.FindName('DetailDeviceName'); $baseName='DEMO-LONG-SHARED-PREFIX-RECOVERY-DEVICE-TEST-000'
+                $badge=$layoutWindow.FindName('HeaderComplianceBadge'); $badgeText=$layoutWindow.FindName('HeaderComplianceText')
+                $badgeText.Text='Not compliant'
                 $root=$layoutWindow.Content
-                $root.Measure([System.Windows.Size]::new($size[0]-16,$size[1]-39)); $root.Arrange([System.Windows.Rect]::new(0,0,$size[0]-16,$size[1]-39)); $root.UpdateLayout()
-                $nameRight=$name.TranslatePoint([System.Windows.Point]::new($name.ActualWidth,0),$name.Parent).X
-                $badgeLeft=$badge.TranslatePoint([System.Windows.Point]::new(0,0),$name.Parent).X
-                Assert-True -Condition ($name.ActualWidth -gt 0 -and $nameRight -le $badgeLeft -and $badgeText.ActualWidth + 1 -ge $badgeText.DesiredSize.Width) -Name "Long device name and readable compliance badge do not overlap at $($size[0])px ($tab)"
-                if ($size[0] -eq 1280) {
-                    $copy=$layoutWindow.FindName($(if($tab -eq 'Laps'){'CopyPasswordButton'}else{'CopyRecoveryKeyButton'}))
-                    $panel=$layoutWindow.FindName('DetailPanel')
-                    $bottom=$copy.TranslatePoint([System.Windows.Point]::new(0,$copy.ActualHeight),$panel).Y
-                    Assert-True -Condition ($bottom -le $panel.ActualHeight) -Name "$tab primary Copy remains fully visible at the default size with the new badge"
+                $dpi=[System.Windows.DpiScale]::new($scale,$scale)
+                [System.Windows.Media.VisualTreeHelper]::SetRootDpi($root,$dpi)
+                $layoutWindow.FindName('LapsTabButton').Content='LAPS · Backed up'
+                $layoutWindow.FindName('BitLockerTabButton').Content='BitLocker · 2 keys'
+                foreach ($tab in @('Laps','BitLocker')) {
+                    $layoutWindow.FindName('LapsRecoveryPanel').Visibility=if($tab -eq 'Laps'){'Visible'}else{'Collapsed'}
+                    $layoutWindow.FindName('BitLockerRecoveryPanel').Visibility=if($tab -eq 'BitLocker'){'Visible'}else{'Collapsed'}
+                    foreach ($suffix in @('A','B')) {
+                        $name.Text=$baseName+$suffix
+                        $root.Measure([System.Windows.Size]::new($size[0]-16,$size[1]-39)); $root.Arrange([System.Windows.Rect]::new(0,0,$size[0]-16,$size[1]-39)); $root.UpdateLayout()
+                        # ScrollViewer templates can attach new visuals during the first measure.
+                        $visualRoot=$name
+                        while ($null -ne ($parent=[System.Windows.Media.VisualTreeHelper]::GetParent($visualRoot))) { $visualRoot=$parent }
+                        [System.Windows.Media.VisualTreeHelper]::SetRootDpi($visualRoot,$dpi)
+                        $root.InvalidateMeasure()
+                        $root.Measure([System.Windows.Size]::new($size[0]-16,$size[1]-39)); $root.Arrange([System.Windows.Rect]::new(0,0,$size[0]-16,$size[1]-39)); $root.UpdateLayout()
+                        $actualDpi=[System.Windows.Media.VisualTreeHelper]::GetDpi($name)
+                        Assert-True -Condition ([Math]::Abs($actualDpi.DpiScaleX - $scale) -lt 0.001) -Name "Window layout uses DPI scale $scale (actual $($actualDpi.DpiScaleX))"
+                        $nameBottom=$name.TranslatePoint([System.Windows.Point]::new(0,$name.ActualHeight),$name.Parent).Y
+                        $badgeTop=$badge.TranslatePoint([System.Windows.Point]::new(0,0),$name.Parent).Y
+                        Assert-True -Condition ($name.ActualWidth -gt 0 -and $nameBottom -le $badgeTop -and $badgeText.ActualWidth + 1 -ge $badgeText.DesiredSize.Width) -Name "Long device name and readable compliance badge do not overlap at $($size[0]) DIPs ($tab, scale $scale)"
+                        $probe=[System.Windows.Controls.TextBlock]::new()
+                        $probe.FontFamily=$name.FontFamily; $probe.FontWeight=$name.FontWeight; $probe.FontSize=$name.FontSize; $probe.Text=$name.Text; $probe.TextWrapping='Wrap'
+                        [System.Windows.Media.VisualTreeHelper]::SetRootDpi($probe,$dpi)
+                        $probe.Measure([System.Windows.Size]::new($name.ActualWidth,[double]::PositiveInfinity))
+                        Assert-True -Condition ($name.TextTrimming -eq 'None' -and $name.TextWrapping -eq 'Wrap' -and $name.ActualHeight + 1 -ge $probe.DesiredSize.Height) -Name "Selected identity including suffix $suffix is fully visible without hover at $($size[0]) DIPs ($tab, scale $scale)"
+                    }
+                    if ($size[0] -eq 1280) {
+                        $copy=$layoutWindow.FindName($(if($tab -eq 'Laps'){'CopyPasswordButton'}else{'CopyRecoveryKeyButton'}))
+                        $panel=$layoutWindow.FindName('DetailPanel')
+                        $bottom=$copy.TranslatePoint([System.Windows.Point]::new(0,$copy.ActualHeight),$panel).Y
+                        Assert-True -Condition ($bottom -le $panel.ActualHeight) -Name "$tab primary Copy remains fully visible at the default size (scale $scale, Copy ends at $bottom, viewport $($panel.ActualHeight))"
+                    }
                 }
+                $button=$layoutWindow.FindName('CopyDeviceDetailsButton')
+                Assert-True -Condition ([System.Windows.Automation.AutomationProperties]::GetName($button) -eq 'Copy device details for a support ticket' -and $button.Focusable -and $button.ToolTip -like '*No recovery secrets*') -Name 'Secondary details action has keyboard focus, an explicit accessible name and its copy boundaries'
             }
-            $button=$layoutWindow.FindName('CopyDeviceDetailsButton')
-            Assert-True -Condition ([System.Windows.Automation.AutomationProperties]::GetName($button) -eq 'Copy device details for a support ticket' -and $button.Focusable -and $button.ToolTip -like '*No recovery secrets*') -Name 'Secondary details action has keyboard focus, an explicit accessible name and its copy boundaries'
+            finally {$layoutWindow.Close()}
         }
-        finally {$layoutWindow.Close()}
     }
 }

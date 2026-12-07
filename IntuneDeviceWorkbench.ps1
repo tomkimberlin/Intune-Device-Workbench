@@ -143,11 +143,11 @@ $controlNames = @(
     'EmptyStateTitle', 'EmptyStateDescription',
     'LoadingOverlay', 'LoadingText', 'NoSelectionPanel', 'DetailPanel', 'DetailDeviceName',
     'HeaderComplianceBadge', 'HeaderComplianceText', 'CopyDeviceDetailsButton',
-    'DetailPrimaryUser', 'DetailUserPrincipalName', 'DetailLapsBadge', 'DetailLapsDot', 'DetailBitLockerBadge', 'OpenIntuneButton', 'OpenEntraButton', 'EntraOnlyNotice',
-    'DetailBitLockerDot', 'DetailBitLockerStatus', 'LapsTabButton', 'BitLockerTabButton', 'LapsRecoveryPanel',
+    'DetailPrimaryUser', 'DetailUserPrincipalName', 'OpenIntuneButton', 'OpenEntraButton', 'EntraOnlyNotice',
+    'LapsTabButton', 'BitLockerTabButton', 'LapsRecoveryPanel',
     'BitLockerRecoveryPanel', 'AccountNameText', 'PasswordText',
     'PasswordStatusDot', 'PasswordCountdownText', 'CopyPasswordButton', 'CopyPasswordButtonText',
-    'RevealPasswordButton', 'CopyAccountButton', 'DetailLapsStatus', 'DetailModel', 'DetailLastSync',
+    'RevealPasswordButton', 'CopyAccountButton', 'DetailModel', 'DetailLastSync',
     'DetailBackupDate', 'DetailRefreshDate', 'BitLockerKeySelector', 'BitLockerVolumeText', 'BitLockerKeyIdText', 'BitLockerKeyText',
     'BitLockerStatusDot', 'BitLockerCountdownText', 'BitLockerCreatedText', 'CopyRecoveryKeyButton',
     'CopyRecoveryKeyButtonText', 'RevealRecoveryKeyButton', 'DetailSerial', 'DetailOperatingSystem',
@@ -642,7 +642,7 @@ function Restore-SecretActionControls {
     $bitLockerAvailable = $script:IsSignedIn -and $null -ne $selected -and [bool]$selected.BitLockerAvailable -and $null -ne $BitLockerKeySelector.SelectedItem
     $CopyDeviceDetailsButton.IsEnabled = $null -ne $selected
     $CopyAccountButton.IsEnabled = $null -ne $selected -and
-        -not [string]::IsNullOrWhiteSpace($AccountNameText.Text) -and $AccountNameText.Text -ne 'Retrieved with password'
+        -not [string]::IsNullOrWhiteSpace($AccountNameText.Text) -and $AccountNameText.Text -ne 'Account name not loaded'
     $CopyPasswordButton.IsEnabled = $lapsAvailable
     $RevealPasswordButton.IsEnabled = $lapsAvailable
     $CopyPasswordButtonText.Text = 'Copy password'
@@ -1114,9 +1114,10 @@ function Update-DetailPanel {
     $DetailPrimaryUser.Text = [string]$selected.PrimaryUser
     $DetailUserPrincipalName.Text = [string]$selected.UserPrincipalName
     $DetailUserPrincipalName.Visibility = if ([string]::IsNullOrWhiteSpace([string]$selected.UserPrincipalName)) { 'Collapsed' } else { 'Visible' }
-    $AccountNameText.Text = 'Retrieved with password'
-    $DetailLapsStatus.Text = [string]$selected.LapsStatus
-    $DetailBitLockerStatus.Text = [string]$selected.BitLockerStatus
+    $AccountNameText.Text = 'Account name not loaded'
+    # Inventory metadata confirms a backup, not that a secret has been retrieved.
+    $LapsTabButton.Content = if ([bool]$selected.LapsAvailable) { 'LAPS · Backed up' } else { 'LAPS · No backup' }
+    $BitLockerTabButton.Content = "BitLocker · $($selected.BitLockerStatus)"
     $DetailModel.Text = [string]$selected.Model
     $osDisplay = (([string]$selected.OperatingSystem + ' ' + [string]$selected.OSVersion).Trim())
     $DetailOperatingSystem.Text = if ([string]::IsNullOrWhiteSpace($osDisplay)) { [string][char]0x2014 } else { $osDisplay }
@@ -1140,28 +1141,6 @@ function Update-DetailPanel {
     $OpenEntraButton.ToolTip = if ($null -ne $entraPortalUri) { 'Open this device in the Microsoft Entra admin center' } else { 'No matching Microsoft Entra device object' }
 
     $brushConverter = [Windows.Media.BrushConverter]::new()
-    if ([bool]$selected.LapsAvailable) {
-        $DetailLapsBadge.Background = $brushConverter.ConvertFromString('#ECFDF3')
-        $DetailLapsDot.Fill = $brushConverter.ConvertFromString('#15803D')
-        $DetailLapsStatus.Foreground = $brushConverter.ConvertFromString('#15803D')
-    }
-    else {
-        $DetailLapsBadge.Background = $brushConverter.ConvertFromString('#F1F5F9')
-        $DetailLapsDot.Fill = $brushConverter.ConvertFromString('#94A3B8')
-        $DetailLapsStatus.Foreground = $brushConverter.ConvertFromString('#64748B')
-    }
-
-    if ([bool]$selected.BitLockerAvailable) {
-        $DetailBitLockerBadge.Background = $brushConverter.ConvertFromString('#EFF6FF')
-        $DetailBitLockerDot.Fill = $brushConverter.ConvertFromString('#2563EB')
-        $DetailBitLockerStatus.Foreground = $brushConverter.ConvertFromString('#1D4ED8')
-    }
-    else {
-        $DetailBitLockerBadge.Background = $brushConverter.ConvertFromString('#F1F5F9')
-        $DetailBitLockerDot.Fill = $brushConverter.ConvertFromString('#94A3B8')
-        $DetailBitLockerStatus.Foreground = $brushConverter.ConvertFromString('#64748B')
-    }
-
     $DetailManagementBadge.ToolTip = [string]$selected.ManagementStateDescription
     if ([bool]$selected.IsEntraOnly) {
         $DetailManagementBadge.Background = $brushConverter.ConvertFromString('#FFF7ED')
@@ -1995,7 +1974,7 @@ $CopyAccountButton.Add_Click({
     # Do not let a late recovery Copy overwrite a newer username copy.
     if ($null -eq (Get-SelectedDevice) -or $null -ne $script:CurrentOperation -or
         $null -ne $script:PendingSecretRequest -or $null -ne $script:LocalVerificationTask) { return }
-    if (-not [string]::IsNullOrWhiteSpace($AccountNameText.Text) -and $AccountNameText.Text -ne 'Retrieved with password') {
+    if (-not [string]::IsNullOrWhiteSpace($AccountNameText.Text) -and $AccountNameText.Text -ne 'Account name not loaded') {
         try {
             Set-ProtectedClipboardText -Text $AccountNameText.Text -Kind Account -ClearSeconds 20
             if ($script:RevealedSecretKind -ne 'LAPS') {

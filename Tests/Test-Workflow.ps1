@@ -96,7 +96,7 @@
         Assert-True -Condition ($script:WorkflowApplied -eq 1 -and $script:AllDevices[0] -eq 'new inventory' -and $script:WorkflowStatus -like 'Refresh canceled*') -Name 'Repeated Cancel safely stops a delayed refresh without replacing the previous inventory'
         Assert-True -Condition ($RefreshButton.IsEnabled -and $CopyPasswordButton.IsEnabled -and $SignInButton.IsEnabled -and $LoadingOverlay.Visibility -eq 'Collapsed') -Name 'Canceled refresh restores usable controls and hides loading overlays'
         Assert-True -Condition $CopyAccountButton.IsEnabled -Name 'Canceling pending work restores the known username copy action'
-        $AccountNameText.Text='Retrieved with password'
+        $AccountNameText.Text='Account name not loaded'
         Restore-SecretActionControls
         Assert-True -Condition (-not $CopyAccountButton.IsEnabled) -Name 'Restoring controls never enables username copying before an account was retrieved'
 
