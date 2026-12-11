@@ -22,11 +22,25 @@ try {
     }
     $returnedId = [guid]::Empty
     if ($records.Count -ne 1 -or $null -eq $records[0] -or $null -eq $records[0].PSObject.Properties['id'] -or
+        ($records[0].id -isnot [string] -and $records[0].id -isnot [guid]) -or
         -not [guid]::TryParse([string]$records[0].id, [ref]$returnedId) -or $returnedId -ne $parsedId) {
         throw 'Microsoft Graph returned a LAPS credential for a different device.'
     }
 
-    $credential = Select-CurrentLapsCredential -Credentials @($records[0].credentials)
+    $entries = $records[0].PSObject.Properties['credentials']
+    if ($null -ne $entries -and $null -ne $entries.Value) {
+        if ($entries.Value -isnot [array]) { throw 'The LAPS password payload is malformed.' }
+        foreach ($entry in $entries.Value) {
+            if ($entry -isnot [pscustomobject]) { throw 'The LAPS password payload is malformed.' }
+            foreach ($field in @('passwordBase64', 'accountName')) {
+                $property = $entry.PSObject.Properties[$field]
+                if ($null -ne $property -and $null -ne $property.Value -and $property.Value -isnot [string]) {
+                    throw 'The LAPS password payload is malformed.'
+                }
+            }
+        }
+        $credential = Select-CurrentLapsCredential -Credentials $entries.Value
+    }
     if ($null -eq $credential) {
         [pscustomobject]@{ Kind = 'Error'; ErrorCode = 'NoCredential'; Message = 'No current LAPS credential was returned.'; StatusCode = 404 }
         return

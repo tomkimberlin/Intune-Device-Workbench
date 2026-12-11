@@ -73,6 +73,13 @@ namespace M365Workbench.Security
                 && RegisterClipboardFormat(CloudFormatName) != 0;
         }
 
+        // This is local bookkeeping only. ClearIfUnchanged still verifies the
+        // actual clipboard owner and marker under the native clipboard lock.
+        public static bool HasPendingCleanup
+        {
+            get { lock (Gate) { return _ownedMarker != null; } }
+        }
+
         public static void SetSensitiveText(string text, IntPtr ownerWindow)
         {
             if (string.IsNullOrEmpty(text) || text.IndexOf('\0') >= 0)
@@ -288,13 +295,24 @@ namespace M365Workbench.Security
             }
             finally
             {
-                if (pointer != IntPtr.Zero)
-                {
-                    GlobalUnlock(handle);
-                }
                 if (handle != IntPtr.Zero)
                 {
-                    GlobalFree(handle);
+                    // A rejected transfer leaves the movable buffer in our process.
+                    // Reuse the private, cleared staging array to wipe it before free.
+                    try
+                    {
+                        if (pointer == IntPtr.Zero) pointer = GlobalLock(handle);
+                        if (pointer != IntPtr.Zero)
+                        {
+                            CryptographicOperations.ZeroMemory(bytes);
+                            Marshal.Copy(bytes, 0, pointer, bytes.Length);
+                        }
+                    }
+                    finally
+                    {
+                        if (pointer != IntPtr.Zero) GlobalUnlock(handle);
+                        GlobalFree(handle);
+                    }
                 }
             }
         }

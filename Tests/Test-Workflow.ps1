@@ -15,6 +15,7 @@
     $script:GraphRunspace=$null
     $script:GraphPowerShell=$null
     $script:CurrentOperation=$null
+    $script:CurrentCredential=$script:CurrentBitLockerKey=$null
     $script:PendingSecretRequest=$null
     $script:LocalVerificationTask=$null
     $script:LocalVerificationCancellation=$null
@@ -76,6 +77,16 @@
         Start-InventoryLoad
         Wait-WorkflowFixture
         Assert-True -Condition ($script:WorkflowApplied -eq 1 -and $script:AllDevices[0] -eq 'new inventory') -Name 'A fresh background worker succeeds after a startup failure'
+
+        # A caught SDK error never reaches Streams.Error, yet PowerShell keeps
+        # an automatic error history in the worker across pipeline invocations.
+        $null = Start-WorkflowCommand -Name Inventory -ScriptText @"
+try { throw 'Synthetic SDK diagnostic retained by the worker' }
+catch { [pscustomobject]@{Kind='Error';ErrorCode='Unknown';Message='';StatusCode=`$null} }
+"@
+        Wait-WorkflowFixture
+        $workerHistory = $script:GraphRunspace.SessionStateProxy.GetVariable('Error')
+        Assert-True -Condition ($workerHistory.Count -eq 0 -and $script:GraphPowerShell.Streams.Error.Count -eq 0) -Name 'Completing a failed worker command also clears its private automatic error history'
 
         # BeginStop is genuinely asynchronous; no synchronous Stop on the UI thread.
         $AccountNameText.Text='DemoLapsAdmin'
@@ -146,6 +157,41 @@
         Wait-WorkflowFixture
         Assert-True -Condition ($script:IsSignedIn -and $script:WorkflowAuthText -eq 'admin@contoso.com' -and $script:WorkflowApplied -eq 4 -and $script:AllDevices[0] -eq 'online retry inventory' -and $CopyPasswordButton.IsEnabled) -Name 'Verified reconnect after network recovery reloads inventory and re-enables recovery without restarting'
         $script:WorkflowApplied=3
+        # A session change invalidates a sign-in already in flight. Use the
+        # production revocation path and synthetic worker, with no browser or clipboard.
+        & {
+            . ([scriptblock]::Create($mainAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Clear-SecretVerificationState'},$true).Extent.Text))
+            function Set-DeviceCode { param($Code) $script:WorkflowPrompts++ }
+            function Set-RecentInteractiveAuthentication { param($ExpectedGeneration) $script:WorkflowGrants++ }
+            $script:SecretVerificationGeneration=4
+            $script:WorkflowPrompts=$script:WorkflowGrants=0
+            $script:AuthenticationVerificationGeneration=4
+            $script:AuthenticationDeviceCodeObserved=$false
+            $script:IsSignedIn=$false
+            $AuthOverlay.Visibility='Visible'
+            $applied=$script:WorkflowApplied
+            $null=Start-WorkflowCommand -Name Authenticate -ScriptText "'Enter the code A1B2C3D4E to authenticate'; [pscustomobject]@{Kind='AuthResult';Account='admin@contoso.com';ConnectionVerified=`$true}"
+            if(-not $script:CurrentOperation.AsyncResult.AsyncWaitHandle.WaitOne(3000)){ throw 'Synthetic sign-in did not complete.' }
+            Clear-SecretVerificationState
+            Wait-WorkflowFixture
+            Assert-True -Condition ($script:WorkflowPrompts -eq 0 -and $script:WorkflowGrants -eq 0 -and -not $script:AuthenticationDeviceCodeObserved) -Name 'A session change discards queued sign-in prompts before display, copy or browser launch'
+            Assert-True -Condition (-not $script:IsSignedIn -and $script:WorkflowApplied -eq $applied -and $AuthOverlay.Visibility -eq 'Collapsed' -and $SignInButton.IsEnabled -and $RefreshButton.IsEnabled) -Name 'A completed sign-in from the old session cannot enable recovery or auto-load inventory'
+
+            $ready=[Threading.ManualResetEvent]::new($false)
+            try {
+                $script:AuthenticationVerificationGeneration=$script:SecretVerificationGeneration
+                $null=Start-WorkflowCommand -Name Authenticate -ScriptText 'param($Ready) "Enter the code A1B2C3D4E to authenticate"; $null=$Ready.Set(); Start-Sleep -Seconds 4' -Arguments @($ready)
+                if(-not $ready.WaitOne(3000)){ throw 'Synthetic sign-in prompt was not buffered.' }
+                Process-OperationOutput
+                Assert-True -Condition ($script:WorkflowPrompts -eq 1 -and $script:AuthenticationDeviceCodeObserved) -Name 'An active sign-in from the current session still processes its prompt'
+                $operation=$script:CurrentOperation
+                Clear-SecretVerificationState
+                Assert-True -Condition ($operation.CancellationRequested -and $null -ne $operation.StopAsyncResult -and $operation.AsyncResult.AsyncWaitHandle.WaitOne(2000)) -Name 'Session revocation stops a waiting sign-in asynchronously'
+                Wait-WorkflowFixture
+                Assert-True -Condition (-not $script:IsSignedIn -and -not $script:AuthenticationDeviceCodeObserved -and $script:WorkflowGrants -eq 0 -and $script:WorkflowStatus -like '*session changed*') -Name 'A canceled prompt cannot grant fallback and shows how to reconnect'
+            }
+            finally { $ready.Dispose() }
+        }
         $script:IsSignedIn=$true
         # Run the real inventory body through the real worker/UI completion path.
         # Only the Graph transport is replaced, using its actual exception shape.

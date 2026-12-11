@@ -20,15 +20,15 @@ I built Intune Device Workbench because I find Intune slow, and navigating from 
 - Searches Windows devices by name, user, UPN, serial number, model, or Entra device ID.
 - Combines Intune managed-device data with Entra device, Windows LAPS, and BitLocker metadata.
 - Displays actual Intune primary-user assignments; an empty assignment shows Unassigned, never the enrollment user.
-- Identifies Entra-only records without assuming they are stale or safe to delete.
+- Identifies Entra-only records without assuming they are stale or safe to delete. **Recovery only** means backup metadata was returned without a matching Intune or Entra device in this snapshot. These rows stay out of the Entra-only filter.
 - Shows device, management, compliance, encryption, sync, and approximate Entra activity details, with a compact compliance badge beside the selected device name.
 - Copies the selected device name, actual primary user/UPN, serial number, and OS for a support ticket, without recovery secrets.
 - Preserves sorting and the selected recovery-key record across refreshes; a running refresh can be canceled without losing the previous inventory.
-- Shows a compact BitLocker key ID with the full identifier on hover, and supports typing an ID prefix in the key picker.
+- Searches by BitLocker key ID. Enter at least the first eight characters in device search to select a unique match on the selected device. If several keys share the prefix, choose a record in the picker and check the full ID before copying or revealing.
 - Opens the selected device directly in the Intune or Entra admin center.
 - Retrieves one selected LAPS password or BitLocker recovery key only after an explicit copy or reveal action.
 - Verifies the current Windows user before recovery access and uses a fresh Microsoft device-code verification when local verification is unavailable.
-- Excludes copied secrets from Windows Clipboard History and Cloud Clipboard and clears them after a configurable interval.
+- Requests Windows Clipboard History and Cloud Clipboard exclusion for every protected copy, including ticket details, and clears the item after a configurable interval if Workbench still owns it.
 
 All screenshots, tests, and demo records use fictional `contoso` identities and explicit `DEMO-DEVICE-*` identifiers.
 
@@ -39,7 +39,7 @@ All screenshots, tests, and demo records use fictional `contoso` identities and 
 - `Microsoft.Graph.Authentication` 2.38.0 or later
 - A Microsoft Entra work or school account in the configured tenant
 
-Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.11.17.1`.
+Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.1`.
 
 ## Quick start
 
@@ -69,9 +69,11 @@ To install a desktop shortcut with the application icon and no console flash:
 pwsh.exe -NoLogo -NoProfile -File .\Install-DesktopShortcut.ps1
 ```
 
+Both `.cmd` launchers take no arguments. Use the PowerShell entry point for options such as `-DemoMode` or `-TextScalePercent`.
+
 The older `M365Workbench.ps1`, `Launch-M365Workbench.cmd`, and `Tests/Test-M365Workbench.ps1` entry points still work with existing settings and shortcuts. Update the checkout in place to keep the same script path. Run `Install-DesktopShortcut.ps1` again to refresh the installed launcher and desktop shortcut.
 
-Each sign-in or reconnect reuses the secure `CurrentUser` cache when possible. If Microsoft requires interaction, Workbench displays a device code and opens the sign-in page in your default browser. The code uses the same clipboard timeout as a recovery copy.
+Each sign-in or reconnect reuses the secure `CurrentUser` cache when possible. If Microsoft requires interaction, Workbench displays a device code and opens the sign-in page in your default browser. The code, ticket details and recovery copies use `ClipboardClearSeconds` (45 seconds by default). The separate `RevealSeconds` setting controls how long a revealed password or key stays visible (20 seconds by default).
 
 Before showing a connected state, Workbench checks the account, tenant, and scopes and reads a device metadata page from Graph. A valid empty page also confirms the connection. If verification fails, the previous inventory stays visible and recovery actions are disabled. After restoring connectivity, select **Refresh** or **Retry connection**.
 
@@ -86,15 +88,25 @@ These settings control that behavior:
 
 `Required` disables the Microsoft fallback and permits recovery only after local Windows verification. `Disabled` is an explicit administrative opt-out. Windows 10 remains supported through feature detection and the Microsoft fallback when the desktop Windows verification interface is unavailable.
 
+## Display and text size
+
+The default window size is 1280 × 780 in WPF layout units. On smaller displays it adjusts to the available area, down to 840 × 480. Scroll the inventory horizontally for additional columns and the selected device pane vertically for recovery controls and details.
+
+For larger text, set `TextScalePercent = 150` in the local settings file and restart Workbench. The range is 100 through 200, with a default of 100. This setting applies only to Workbench. The command-line option `-TextScalePercent` takes precedence for one launch and also works in demo mode.
+
 ## Try it without a tenant
 
-Demo mode is entirely local. It does not load a settings file, authenticate, or call Microsoft Graph.
+Demo mode is entirely local. It does not load a settings file, authenticate, call Microsoft Graph, or open device portals. Interactive demo copy actions still use your real clipboard.
 
 ```powershell
 pwsh.exe -NoLogo -NoProfile -STA -File .\IntuneDeviceWorkbench.ps1 -DemoMode
 ```
 
-Off-screen preview rendering requires `-DemoMode`; live tenant data cannot be exported through the preview switch.
+To render a synthetic PNG without opening a window, run the following command. Preview mode requires both `-DemoMode` and a nonempty output path. It uses the WPF controls directly and reports failures through the process exit code.
+
+```powershell
+pwsh.exe -NoLogo -NoProfile -NonInteractive -STA -File .\IntuneDeviceWorkbench.ps1 -DemoMode -RenderPreviewPath "$env:TEMP\workbench-demo.png" -TextScalePercent 125
+```
 
 ## Microsoft Graph permissions
 
@@ -128,7 +140,7 @@ Intune Device Workbench handles privileged recovery material, so its recovery fl
 - Local verification is revoked when its fixed timer expires, when Windows locks or disconnects the session, and when the app closes.
 - The Microsoft fallback runs in a separate process-scoped Graph session, validates the configured tenant and account, requires a newly observed device code, and returns no token to the app.
 - Secrets are not intentionally written to files, logs, or PowerShell history.
-- Revealed secrets hide automatically. Copying a visible password or recovery key starts its clipboard timer and keeps the original time limit for the screen. Workbench clears the clipboard only if it still contains the value the app copied.
+- Revealed secrets hide automatically. Copying again starts a new clipboard timer and keeps the original deadline for a visible or cached value. Workbench clears the clipboard only if it still contains the value the app copied.
 - Reveal and clipboard deadlines use elapsed time, so changing the Windows clock cannot extend them. Busy clipboard cleanup retries; normal closing waits for pending cleanup rather than silently abandoning it.
 - Intune and recovery records are joined by Entra device ID, not mutable device name.
 - There is no bulk secret export path.
@@ -138,9 +150,10 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability. Never put production t
 ## Keyboard shortcuts
 
 - `Ctrl + F` focuses device search.
-- `Ctrl + Shift + C` copies the secret from the active LAPS or BitLocker tab.
+- `Ctrl + Shift + C` requests a copy from the active LAPS or BitLocker tab. Wait for search results to settle and close the key picker first. Check the selected device and key before copying.
+- Use **Copy details** for a support ticket. The grid disables its built-in row copy so that ticket data follows the same protected clipboard path.
 - `F5` refreshes inventory.
-- `Esc` immediately hides a revealed secret and dismisses a pending recovery action. Changing the device, recovery tab, or key selection also dismisses pending recovery intent; a late result is discarded.
+- `Esc` immediately hides a revealed secret and dismisses a pending recovery action. Changing the search, device, recovery tab, or key selection also cancels a pending recovery action. The app discards any late result.
 
 ## Tests
 

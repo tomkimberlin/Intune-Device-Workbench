@@ -9,6 +9,7 @@
     $secretVerificationMode = 'Preferred'
     $secretVerificationSeconds = 600
     $script:SecretVerificationGeneration = 0
+    $script:CurrentOperation = $null
     $script:SecretVerifiedUntil = [DateTimeOffset]::MinValue
     $script:RecentInteractiveAuthenticationUntil = [DateTimeOffset]::MinValue
     $script:LocalVerificationCancellation = $null
@@ -26,4 +27,21 @@
     Assert-True -Condition (-not (Set-RecentInteractiveAuthentication 0) -and -not (Set-SecretVerificationGranted 0) -and -not (Test-SecretVerificationGeneration 1)) -Name 'Session revocation rejects late completions and clears previously granted access'
     $secretVerificationMode = 'Disabled'
     Assert-True -Condition ((Test-SecretVerificationGeneration 1) -and -not (Test-SecretVerificationGeneration 0) -and -not (Test-SecretVerificationGeneration $null)) -Name 'Explicit opt-out still rejects actions from a previous session or without a generation'
+
+    # Exercise the real delegate return type with an active cancellation
+    # handle. No native hook is registered, and both UI side effects are stubs.
+    function Clear-SecretDisplay { }
+    function Clear-AuthenticationClipboard { param([switch]$NonBlocking) }
+    $hookNode=$mainAst.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$sessionMessageHook'},$true)
+    . ([scriptblock]::Create($hookNode.Extent.Text))
+    $script:MicrosoftVerificationCancelEvent=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset)
+    try {
+        $handled=$false
+        $result=$sessionMessageHook.Invoke([IntPtr]::Zero,0x02B1,[IntPtr]7,[IntPtr]::Zero,[ref]$handled)
+        Assert-True -Condition ($result -eq [IntPtr]::Zero -and $script:MicrosoftVerificationCancelEvent.WaitOne(0) -and $script:SecretVerificationGeneration -eq 2) -Name 'The typed lock callback signals a waiting verification and returns only its native status'
+    }
+    finally {
+        $script:MicrosoftVerificationCancelEvent.Dispose()
+        $script:MicrosoftVerificationCancelEvent=$null
+    }
 }

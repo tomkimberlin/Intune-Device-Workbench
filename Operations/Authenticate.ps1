@@ -16,7 +16,12 @@ try {
         TenantId=$TenantId; UseDeviceCode=$true; Scopes=$RequiredScopes
         ContextScope='CurrentUser'; ClientTimeout=20; NoWelcome=$true; ErrorAction='Stop'
     }
-    Connect-MgGraph @connectParameters 6>&1
+    # Stream the prompt while sign-in is pending. Keep SDK diagnostics and
+    # any unrelated objects out of the UI's operation result collection.
+    Connect-MgGraph @connectParameters 6>&1 | ForEach-Object {
+        $prompt = Get-DeviceCodeFromMessage -Message $_
+        if ($null -ne $prompt) { "Enter the code $($prompt.UserCode) to authenticate." }
+    }
     $context = Get-MgContext
     $validation = Test-LapsGraphContext -Context $context -ExpectedAccount $ExpectedAccount -ExpectedTenantId $ExpectedTenantObjectId -RequiredScopes $RequiredScopes
     if (-not $validation.IsValid) {

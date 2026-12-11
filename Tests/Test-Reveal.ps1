@@ -42,6 +42,16 @@
                 $complete = 'Complete-BitLockerAction'
                 $countdown = $BitLockerCountdownText
             }
+            $cached = $payload.PSObject.Copy()
+            & $complete Copy $cached
+            $clock.Now = $clock.Now.AddSeconds(19)
+            & $complete Copy $cached
+            $clock.Now = $clock.Now.AddSeconds(1)
+            & $tick
+            Assert-True -Condition ($null -eq $script:CurrentCredential -and $null -eq $script:CurrentBitLockerKey -and
+                $script:ClipboardClearAt -eq $clock.Now.AddSeconds(44)) -Name "Repeated $kind copies renew the clipboard timer without extending the hidden cache"
+            & $complete Copy $payload
+            $clock.Now = $clock.Now.AddSeconds(19)
             & $complete Reveal $payload
             $clock.Now = $clock.Now.AddSeconds(19)
             & $complete Copy $payload
@@ -50,6 +60,26 @@
             $clock.Now = $clock.Now.AddSeconds(1)
             & $tick
             Assert-True -Condition ($null -eq $script:RevealedSecretKind -and $null -eq $script:CurrentCredential -and $null -eq $script:CurrentBitLockerKey -and $countdown.Text -like '*clipboard clears in 44 seconds') -Name "After $kind hides, the clipboard countdown continues independently"
+
+            # The old countdown is valid only until the original item is removed.
+            $clipboard = [M365Workbench.TestDoubles.SecureClipboard]
+            $deadline = $script:ClipboardClearAt
+            $clipboard::FailEmpty = $true
+            $failed = $false
+            try { Set-ProtectedClipboardText -Text 'Synthetic replacement' -Kind DeviceDetails }
+            catch [ComponentModel.Win32Exception] { $failed = $true }
+            finally { $clipboard::FailEmpty = $false }
+            Assert-True -Condition ($failed -and $clipboard::HasPendingCleanup -and $script:ClipboardKind -eq $kind -and
+                $script:ClipboardClearAt -eq $deadline -and $countdown.Text -like '*clipboard clears in 44 seconds') -Name "Failed initial empty keeps the previous $kind deadline and countdown"
+
+            $clipboard::FailFormat = 13
+            $failed = $false
+            try { Set-ProtectedClipboardText -Text 'Synthetic replacement' -Kind DeviceDetails }
+            catch [ComponentModel.Win32Exception] { $failed = $true }
+            finally { $clipboard::FailFormat = 0 }
+            Assert-True -Condition ($failed -and -not $clipboard::HasPendingCleanup -and $null -eq $script:ClipboardKind -and
+                $null -eq $script:ClipboardDeviceId -and $null -eq $script:ClipboardRecoveryKeyId -and
+                $script:ClipboardClearAt -eq [DateTimeOffset]::MinValue -and $countdown.Text -like '*remains hidden until requested') -Name "Failed transfer after empty removes the stale $kind countdown and cleanup metadata"
         }
         $maskShaped = [pscustomobject]@{ DeviceId=$device.EntraDeviceId; AccountName='DemoAdmin'; Password='••••••••••••••••' }
         Complete-CredentialAction Reveal $maskShaped

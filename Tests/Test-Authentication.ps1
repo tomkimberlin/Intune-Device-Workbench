@@ -45,6 +45,10 @@
                         AuthType = 'Delegated'
                         Scopes = @('Device.Read.All', 'DeviceManagementManagedDevices.Read.All')
                     }
+                    if ($Scenario -eq 'SdkOutput') {
+                        Write-Host 'Synthetic SDK diagnostic'
+                        [pscustomobject]@{ Kind='SdkDiagnostic'; Detail='Extra context' }
+                    }
                     if ($Scenario -ne 'Cached') {
                         $prompt = 'To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code A1B2C3D4E to authenticate.'
                         if ($Scenario -eq 'InformationPrompt') { Write-Host $prompt } else { $prompt }
@@ -59,6 +63,7 @@
                 }
                 $output = @(& $OperationPath 'contoso.onmicrosoft.com' 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' 'admin@contoso.com' @('Device.Read.All', 'DeviceManagementManagedDevices.Read.All') $ModulePath '2.38.0')
                 [pscustomobject]@{
+                    Output = $output
                     Results = @($output | Where-Object { $_.PSObject.Properties['Kind'] })
                     Codes = @($output | ForEach-Object { Get-DeviceCodeFromMessage -Message $_ } | Where-Object { $null -ne $_ })
                     ConnectCalls = $authFixture.ConnectCalls
@@ -78,6 +83,10 @@
     Assert-True -Condition ($stale.Codes.Count -eq 1 -and $stale.Codes[0].UserCode -eq 'A1B2C3D4E') -Name 'A fresh reconnect device-code prompt reaches the existing UI output stream'
     $informationPrompt = Invoke-AuthenticationFixture 'InformationPrompt'
     Assert-True -Condition ($informationPrompt.Codes.Count -eq 1 -and $informationPrompt.Codes[0].UserCode -eq 'A1B2C3D4E') -Name 'The sign-in UI also accepts SDK device-code prompts written to the host information stream'
+
+    $noisy = Invoke-AuthenticationFixture 'SdkOutput'
+    Assert-True -Condition ($noisy.Output.Count -eq 2 -and $noisy.Output[0] -ceq 'Enter the code A1B2C3D4E to authenticate.' -and
+        $noisy.Output[1].Kind -eq 'AuthResult') -Name 'Only a normalized device prompt and validated result cross the authentication worker boundary'
 
     $cached = Invoke-AuthenticationFixture 'Cached'
     Assert-True -Condition ($cached.ConnectCalls -eq 1 -and $cached.Results.Count -eq 1 -and $cached.Results[0].Kind -eq 'AuthResult' -and $cached.Codes.Count -eq 0) -Name 'Sign-in lets the SDK reuse a valid cache without inventing an interactive verification grant'

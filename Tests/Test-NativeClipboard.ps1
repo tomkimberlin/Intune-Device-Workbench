@@ -76,7 +76,7 @@ public static class SmokeClipboardInspection {
 $tokens=$null; $parseErrors=$null
 $mainAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $AppRoot 'IntuneDeviceWorkbench.ps1'),[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw 'Source did not parse'}
-foreach($functionName in @('Get-SensitiveClockNow','Get-DemoInventory','Clear-SecretDisplay','Update-ClipboardStatusForSelection','Set-ProtectedClipboardText','Copy-SelectedDeviceDetails','Complete-CredentialAction','Invoke-CredentialAction','Complete-BitLockerAction','Invoke-BitLockerAction')) {
+foreach($functionName in @('Get-SensitiveClockNow','Get-DemoInventory','Clear-SecretDisplay','Clear-AuthenticationClipboard','Update-ClipboardStatusForSelection','Set-ProtectedClipboardText','Copy-SelectedDeviceDetails','Complete-CredentialAction','Invoke-CredentialAction','Complete-BitLockerAction','Invoke-BitLockerAction')) {
  $functionAst=$mainAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $functionName},$true)
  . ([scriptblock]::Create($functionAst.Extent.Text))
 }

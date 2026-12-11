@@ -17,7 +17,7 @@ Intune Device Workbench is a focused desktop app for frequent Microsoft 365 admi
 
 ### Devices and recovery
 
-- Unified Intune and Entra Windows device inventory
+- Unified Intune and Entra Windows device inventory with Intune primary-user assignments
 - Search, filtering, selection preservation, and stale-sync indicators
 - Entra-only mismatch detection, counts, focused filtering, and management-state context
 - LAPS availability and rotation metadata
@@ -39,7 +39,7 @@ Intune Device Workbench is a focused desktop app for frequent Microsoft 365 admi
 
 ### Devices
 
-- Primary user and registered owners
+- Registered owners
 - Configuration profile, compliance policy, application, and update status
 - Autopilot context
 - Common actions such as sync and restart, with separate write permissions and confirmation

@@ -10,11 +10,21 @@ pwsh.exe -NoLogo -NoProfile -STA -File .\IntuneDeviceWorkbench.ps1 -DemoMode
 ## Selected device identity and recovery status
 
 At 125% Windows display scaling, narrow the demo window to its minimum width.
+Repeat with `-DemoMode -TextScalePercent 150` and `-DemoMode -TextScalePercent 200`.
+Scroll across the grid to check the recovery counts and dates.
 Compare the selected detail with the inventory row, switch recovery tabs, and
 confirm the copy and reveal controls remain reachable, including by scrolling.
 The detail name should wrap instead of requiring a hover. LAPS backup metadata
 and BitLocker key counts appear on their tabs; neither implies that a secret
 was read. Run the offline layout suite above for the shared-prefix name fixtures.
+
+## Search and keyboard checks
+
+- In demo mode, select **DEMO-DEVICE-BRAVO**, then press **Ctrl+F** and search for **ALPHA**. Until filtering finishes the details panel should be disabled. Confirm the selected row, keyboard navigation and details all refer to **DEMO-DEVICE-ALPHA**. Clear the search and check that keyboard navigation continues from the selected row.
+- Search for `A1111111`. The two demo key IDs share that prefix. Confirm that copy and reveal are disabled until you choose a record. Check that searching for `a1111111-1111-4111-8111-111111111111` selects that exact key. Both admin portal buttons should stay disabled throughout demo mode.
+- Search for an absent device. Confirm that no previous username, key choices or enabled recovery actions remain. Clear the search and confirm the details start at the top when you change computers.
+- Open the BitLocker key picker, use the arrow keys, and press **Esc**. Confirm the list closes. Check Tab and Shift+Tab navigation, the visible focus indicator and both recovery tabs at the smallest supported window size.
+- Check the sign-in layout with a synthetic preview. Use `-DemoMode -RenderPreviewPath "$env:TEMP\workbench-auth.png" -RenderPreviewState MicrosoftVerification` with the application script. A preview shows the controls without connecting or copying a code.
 
 ## Native clipboard regression test
 

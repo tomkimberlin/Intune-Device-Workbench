@@ -42,7 +42,10 @@
         $root.Measure([Windows.Size]::new(320, 180))
         $root.Arrange([Windows.Rect]::new(0, 0, 320, 180))
         $root.UpdateLayout()
-        Save-WindowPreview -Path $previewPath
+        Push-Location -LiteralPath $testRoot
+        try { Save-WindowPreview -Path ([IO.Path]::GetFileName($previewPath)) }
+        finally { Pop-Location }
+        Assert-True -Condition ([IO.File]::Exists($previewPath)) -Name 'Relative PNG output follows the PowerShell location'
         $preview = [Drawing.Bitmap]::FromFile($previewPath)
         try {
             $circlePixels = @(0..319 | Where-Object {
@@ -58,5 +61,23 @@
         $window.Content = $null
         $window.Close()
         if (Test-Path -LiteralPath $previewPath) { Remove-Item -LiteralPath $previewPath -Force }
+    }
+}
+
+# Simulate small, scaled and large displays without changing desktop settings.
+& {
+    $sizeFunction = $mainAst.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Set-InitialWindowSize'
+    }, $true)
+    . ([scriptblock]::Create($sizeFunction.Extent.Text))
+    foreach ($size in @(@(1920, 1040), @(1024, 560), @(800, 450))) {
+        $window = [Windows.Markup.XamlReader]::Parse($windowMarkup)
+        try {
+            $expectedWidth = [Math]::Clamp([double]$size[0], $window.MinWidth, $window.Width)
+            $expectedHeight = [Math]::Clamp([double]$size[1], $window.MinHeight, $window.Height)
+            Set-InitialWindowSize $window ([Windows.Rect]::new(0, 0, $size[0], $size[1]))
+            Assert-True -Condition ($window.Width -eq $expectedWidth -and $window.Height -eq $expectedHeight) -Name "Initial window respects the default and minimum on a $($size -join 'x') work area"
+        }
+        finally { $window.Close() }
     }
 }

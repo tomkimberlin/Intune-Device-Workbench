@@ -29,6 +29,7 @@
         function Get-SensitiveClockNow { [DateTimeOffset]::Parse('2026-11-04T12:00:00Z') }
         $script:AccessibilityRevocations = 0
         function Clear-SecretVerificationState { $script:AccessibilityRevocations++ }
+        function Clear-AuthenticationClipboard { param([switch]$NonBlocking) }
 
         $failureMessage = 'Microsoft Graph could not complete the request. Showing the previous inventory.'
         Set-AppStatus -Message $failureMessage
@@ -45,6 +46,50 @@
         Assert-True -Condition ($verificationPeer.GetName() -eq 'Canceling verification...' -and -not $CancelVerificationButton.IsEnabled -and $script:AccessibilityRevocations -eq 1) -Name 'Canceling verification exposes its current status while still revoking the grant'
     }
     finally { $accessibilityWindow.Close() }
+}
+
+# UI Automation defaults to the entire PowerShell object for rows and template
+# cells. Query the peers of a realized row, including after its data is replaced.
+& {
+    $inventoryWindow = [Windows.Markup.XamlReader]::Parse($windowMarkup)
+    try {
+        $root = $inventoryWindow.Content
+        $grid = $inventoryWindow.FindName('DeviceGrid')
+        $refresh = $inventoryWindow.FindName('RefreshButton')
+        $refreshPeer = [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($refresh)
+        $gridPeer = [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($grid)
+        foreach ($action in @('Refresh', 'Cancel')) {
+            $inventoryWindow.FindName('RefreshButtonText').Text = $action
+            $item = [pscustomobject]@{
+                DeviceName = if ($action -eq 'Refresh') { 'DEMO-DEVICE-ALPHA' } else { 'DEMO-DEVICE-BRAVO' }
+                PrimaryUser = 'Unassigned'; UserPrincipalName = ''; Model = 'Synthetic'
+                LapsAvailable = $false; LapsStatus = 'Not backed up'; BitLockerAvailable = $true; BitLockerStatus = '12 keys'
+                LastBackupDisplay = 'Never'; LastSyncDisplay = 'Nov 30, 2026 12:59 PM'; IsStale = $false; IsEntraOnly = $false
+                SearchText = 'synthetic internal search index'
+            }
+            $grid.ItemsSource = @($item)
+            $grid.SelectedIndex = 0
+            $root.Measure([Windows.Size]::new(1264,741))
+            $root.Arrange([Windows.Rect]::new(0,0,1264,741))
+            $root.UpdateLayout()
+            $null = $root.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+            # The unshown grid can cache its previous GetChildren result. Query
+            # the current item's public WPF peer against its realized container.
+            $row = [Windows.Automation.Peers.DataGridItemAutomationPeer]::new($grid.SelectedItem, $gridPeer)
+            $cells = @($row.GetChildren() | Where-Object { $_ -is [Windows.Automation.Peers.DataGridCellItemAutomationPeer] } | ForEach-Object { $_.GetName() })
+            Assert-Equal -Actual $refreshPeer.GetName() -Expected $action -Name "Refresh announces its current $action action"
+            Assert-True -Condition ($gridPeer.GetName() -eq 'Device inventory' -and $row.GetName() -eq $item.DeviceName) -Name "Inventory and row peers identify the list and current device ($action)"
+            $expected = @("Computer $($item.DeviceName)", 'Primary user Unassigned', 'Model Synthetic', 'LAPS Not backed up, BitLocker 12 keys', 'LAPS changed Never', "Last Intune sync $($item.LastSyncDisplay)")
+            Assert-True -Condition (($cells -join '|') -eq ($expected -join '|')) -Name "Each cell announces its label and value without reading unrelated inventory fields ($action)"
+        }
+        # Never execute Copy in this test. The WPF route bypasses the guarded details action.
+        Assert-True -Condition ($null -ne $grid.SelectedItem -and -not [Windows.Input.ApplicationCommands]::Copy.CanExecute($null,$grid)) -Name 'Native grid copy is unavailable even with a selected row'
+        Assert-True -Condition ([Windows.Input.KeyboardNavigation]::GetTabNavigation($grid) -eq 'Once' -and
+            [Windows.Automation.AutomationProperties]::GetAcceleratorKey($inventoryWindow.FindName('SearchBox')) -eq 'Ctrl+F' -and
+            [Windows.Automation.AutomationProperties]::GetAcceleratorKey($inventoryWindow.FindName('CopyPasswordButton')) -eq 'Ctrl+Shift+C' -and
+            [Windows.Automation.AutomationProperties]::GetAcceleratorKey($inventoryWindow.FindName('CopyRecoveryKeyButton')) -eq 'Ctrl+Shift+C') -Name 'Tab treats the read-only grid as one stop and key actions expose their shortcuts'
+    }
+    finally { $inventoryWindow.Close() }
 }
 
 # A synthetic event sink exercises the production toast/expiry functions without

@@ -25,4 +25,7 @@
     SecretVerificationMode    = 'Preferred'
     SecretVerificationSeconds = 600
     OnlyRecoveryReadyByDefault = $true
+
+    # Optional app-only text size, from 100 to 200 percent. Restart to apply.
+    TextScalePercent          = 100
 }
