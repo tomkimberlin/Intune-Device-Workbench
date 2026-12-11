@@ -220,6 +220,10 @@ function Get-IntunePrimaryUserMap {
             $failure | Add-Member -NotePropertyName ErrorCode -NotePropertyValue 'PrimaryUserLookupFailed'
             throw $failure
         }
+        if ($lookup.RetryAfterSeconds -gt 0) {
+            # The worker's BeginStop interrupts Start-Sleep on cancellation.
+            Start-Sleep -Seconds $lookup.RetryAfterSeconds
+        }
     }
     return $lookup.Results()
 }

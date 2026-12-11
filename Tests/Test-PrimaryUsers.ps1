@@ -60,6 +60,9 @@
     }
     $devices=@(1..21 | ForEach-Object {[pscustomobject]@{id=('11111111-1111-4111-8111-{0:000000000000}' -f $_);operatingSystem='Windows'}})
     $script:PrimaryFixtureMode='Normal'; $script:PrimaryFixtureCalls=0; $script:PrimaryFixtureReadOnly=$true; $script:PrimaryFixtureMaxBatch=0
+    $delays=[Collections.Generic.List[int]]::new()
+    $batches=[Collections.Generic.List[object]]::new()
+    function Start-Sleep { param([int]$Seconds) $delays.Add($Seconds) }
     function Invoke-MgGraphRequest {
         param($Method,$Uri,$Body,$ContentType,$OutputType,$ErrorAction)
         $script:PrimaryFixtureCalls++
@@ -71,6 +74,9 @@
             $page=[pscustomobject]@{value=@([pscustomobject]@{id=$deviceId;displayName=$deviceId;userPrincipalName='assigned@contoso.com'})}
             $status=200
             switch($script:PrimaryFixtureMode) {
+                Throttled {
+                    if ($request.url -match 'skiptoken') { $page.value[0].id='44444444-4444-4444-8444-444444444444' }
+                }
                 Empty {$page.value=@()}
                 MissingValue {$page=[pscustomobject]@{}}
                 NullValue {$page.value=$null}
@@ -99,6 +105,18 @@
             }
             [pscustomobject]@{id=$request.id;status=$status;body=$page}
         })
+        if($script:PrimaryFixtureMode -eq 'Throttled') {
+            $batches.Add($requests)
+            if ($script:PrimaryFixtureCalls -eq 1) {
+                $responses[2]=[pscustomobject]@{id=$requests[2].id;status=429;headers=[pscustomobject]@{'Retry-After'='2'}}
+                $responses[18]=[pscustomobject]@{id=$requests[18].id;status=429;headers=[pscustomobject]@{'retry-after'=4}}
+                $responses[0].body | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue ('https://graph.microsoft.com/v1.0/deviceManagement/managedDevices/'+$devices[0].id+'/users?$skiptoken=page2')
+            }
+        }
+        if($script:PrimaryFixtureMode -eq 'RetryRejected') {
+            $responses[0]=[pscustomobject]@{id=$requests[0].id;status=429;headers=[pscustomobject]@{'Retry-After'=$case.Delay}}
+            if ($case.Status -eq 401) { $responses[1].status=401 }
+        }
         if($script:PrimaryFixtureMode -eq 'MissingResponse') {$responses=@()}
         if($script:PrimaryFixtureMode -eq 'DuplicateResponse') {$responses[1].id=$responses[0].id}
         if($script:PrimaryFixtureMode -eq 'UnknownResponse') {$responses[0].id='unknown'}
@@ -132,10 +150,35 @@
         try {$null=Get-IntunePrimaryUserMap -ManagedDevices @($devices[0])} catch {$rejected=$true}
         Assert-True -Condition $rejected -Name "Malformed one-device batch cannot be coerced into a valid assignment ($mode)"
     }
+    $script:PrimaryFixtureMode='Throttled'; $script:PrimaryFixtureCalls=0
+    $map=Get-IntunePrimaryUserMap -ManagedDevices $devices
+    $expected=@($batches[0][2,18] | ForEach-Object { $_.id+' '+$_.url })
+    $retried=@($batches[1] | ForEach-Object { $_.id+' '+$_.url })
+    Assert-True -Condition ($batches.Count -eq 3 -and $delays.Count -eq 1 -and $delays[0] -eq 4 -and
+        -not (Compare-Object $expected $retried -CaseSensitive) -and $script:PrimaryFixtureReadOnly -and
+        $map.Count -eq 21 -and $map[$devices[0].id].Count -eq 2 -and
+        @($devices | Where-Object {$map[$_.id][0].displayName -ne $_.id}).Count -eq 0) -Name 'Only throttled reads repeat after the longest delay, preserving successful siblings, pagination and queued devices'
+
+    foreach ($case in @(
+        @{Delay='2';Status=401;Calls=1}, @{Delay='invalid';Status=429;Calls=1},
+        @{Delay='31';Status=429;Calls=1}, @{Delay='20';Status=429;Calls=2}
+    )) {
+        $script:PrimaryFixtureMode='RetryRejected'; $script:PrimaryFixtureCalls=0
+        $delays.Clear(); $caughtStatus=0; $map=$null
+        try { $map=Get-IntunePrimaryUserMap @($devices[0],$devices[1]) } catch { $caughtStatus=Get-GraphErrorStatusCode $_.Exception }
+        Assert-True -Condition ($null -eq $map -and $caughtStatus -eq $case.Status -and $script:PrimaryFixtureCalls -eq $case.Calls -and
+            $delays.Count -eq $case.Calls-1) -Name "Mixed failures and unsafe or excessive delays never produce a partial map (HTTP $($case.Status), delay $($case.Delay))"
+    }
     foreach($status in @(401,403,404,429,503)) {
+        $script:PrimaryFixtureCalls=0; $delays.Clear()
         $script:PrimaryFixtureMode='Status';$script:PrimaryFixtureStatus=$status;$caughtStatus=0
         try {$null=Get-IntunePrimaryUserMap -ManagedDevices @($devices[0])} catch {$caughtStatus=$_.Exception.ResponseStatusCode}
         Assert-Equal -Actual $caughtStatus -Expected $status -Name "Batch subrequest failure retains its HTTP status for normal inventory recovery: $status"
+        if ($status -eq 429) {
+            Assert-True -Condition ($script:PrimaryFixtureCalls -eq 3 -and ($delays -join ',') -eq '1,2') -Name 'Missing retry headers use bounded exponential backoff and stop after two retries'
+        } else {
+            Assert-True -Condition ($script:PrimaryFixtureCalls -eq 1 -and $delays.Count -eq 0) -Name "HTTP $status is never retried by batch throttling logic"
+        }
     }
     $script:PrimaryFixtureMode='ExtendedStatus'
     $caughtStatus=0

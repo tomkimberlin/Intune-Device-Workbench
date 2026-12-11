@@ -12,6 +12,7 @@
     function Update-DetailPanel { }
     $DeviceGrid = [System.Windows.Controls.DataGrid]::new()
     $DeviceGrid.CanUserAddRows = $false
+    $DeviceGrid.IsSynchronizedWithCurrentItem = $false
     $BitLockerKeySelector = [System.Windows.Controls.ComboBox]::new()
     $SearchBox = [System.Windows.Controls.TextBox]::new()
     $searchDebounceTimer = [Windows.Threading.DispatcherTimer]::new()
@@ -41,10 +42,11 @@
     $managed,$entra=Merge-IntuneLapsDeviceData @fixture
     Set-DeviceInventory @($managed, $entra)
     $EntraOnlyCheckBox.IsChecked = $true
-    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $DeviceGrid.SelectedItem -eq $entra) -Name 'Entra-only filter starts with the matching synthetic device selected'
+    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $script:DeviceView.GetItemAt(0) -eq $entra -and $null -eq $DeviceGrid.SelectedItem) -Name 'The Entra-only filter shows the matching device without selecting it'
+    $DeviceGrid.SelectedItem=$entra
     Set-DeviceInventory @($managed)
     Assert-True -Condition ($EntraOnlyCheckBox.IsChecked -eq $false -and $EntraOnlyFilterContainer.Visibility -eq 'Collapsed') -Name 'Refresh with no Entra-only devices clears and hides the unavailable filter'
-    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $DeviceCountText.Text -like '1 shown*' -and $EmptyState.Visibility -eq 'Collapsed' -and $DeviceGrid.SelectedItem -eq $managed) -Name 'Refresh keeps rows, displayed count, empty overlay, and selection consistent after clearing Entra-only'
+    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $DeviceCountText.Text -like '1 shown*' -and $EmptyState.Visibility -eq 'Collapsed' -and $null -eq $DeviceGrid.SelectedItem) -Name 'Clearing a vanished Entra-only filter never transfers the device selection'
 
     Set-DeviceInventory @($managed, $entra)
     $EntraOnlyCheckBox.IsChecked = $true
@@ -56,7 +58,7 @@
     Assert-True -Condition ($script:DeviceView.IsEmpty -and $script:AllDevices.Count -eq 0 -and $null -eq $DeviceGrid.SelectedItem -and $EmptyState.Visibility -eq 'Visible' -and $EmptyStateTitle.Text -eq 'No Windows computers found' -and $DeviceCountText.Text -like '0 shown*') -Name 'A successful empty inventory replaces old rows with a consistent empty state without throwing'
     $SearchBox.Clear()
     Set-DeviceInventory -Devices @($managed)
-    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $DeviceGrid.SelectedItem -eq $managed -and $EmptyState.Visibility -eq 'Collapsed') -Name 'A later successful inventory recovers from the empty state'
+    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $null -eq $DeviceGrid.SelectedItem -and $EmptyState.Visibility -eq 'Collapsed') -Name 'A later successful inventory recovers from the empty state'
 
     $column = [System.Windows.Controls.DataGridTextColumn]::new()
     $column.SortMemberPath = 'SearchText'
@@ -103,6 +105,10 @@
     $DeviceGrid.Remove_SelectionChanged($observeSelection)
     Assert-True -Condition ($DeviceGrid.SelectedItem -eq $pendingB) -Name 'Selection uses the Intune ID when multiple devices have no valid Entra ID'
     Assert-True -Condition (-not $selectedDuringRefresh.Contains($pendingA)) -Name 'Restoring a selection never briefly selects a different computer'
+    $linked=[pscustomobject]@{id=$pendingB.IntuneDeviceId;azureADDeviceId=$alpha;deviceName=$pendingB.DeviceName;operatingSystem='Windows'}
+    Set-DeviceInventory @(Merge-IntuneLapsDeviceData -ManagedDevices @($linked) -LapsMetadata @([pscustomobject]@{id=$alpha}))
+    Assert-True -Condition ($pendingB.IdentityDisplay.Contains($pendingB.IntuneDeviceId) -and $null -eq $DeviceGrid.SelectedItem -and
+        $DeviceGrid.Items[0].LapsAvailable) -Name 'An Intune row that gains a recovery-capable Entra ID requires a fresh choice'
     Assert-True -Condition ($null -eq $script:DeviceView.Filter) -Name 'An unfiltered inventory skips the per-row search predicate'
     $OnlyReadyCheckBox.IsChecked=$true
 
@@ -135,7 +141,8 @@
     $SearchBox.Text = '  DEMO-DEVICE-04999  '
     Refresh-DeviceFilter
     $searchWatch.Stop()
-    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $DeviceGrid.SelectedItem.DeviceName -eq 'DEMO-DEVICE-04999') -Name '5,000-row search normalizes text and selects the correct match'
+    Assert-True -Condition ($script:DeviceView.Count -eq 1 -and $DeviceGrid.Items[0].DeviceName -eq 'DEMO-DEVICE-04999' -and $null -eq $DeviceGrid.SelectedItem) -Name '5,000-row search normalizes text and leaves the correct match ready for selection'
+    $DeviceGrid.SelectedIndex=0
     Assert-True -Condition ($script:InventoryCounts.Laps -eq 5000 -and $script:InventoryCounts.EntraOnly -eq 500) -Name '5,000-row inventory totals remain correct'
     $previous = $DeviceGrid.SelectedItem.EntraDeviceId
     Set-DeviceInventory $inventoryFixture
@@ -167,7 +174,7 @@
     . ([scriptblock]::Create($names.Extent.Text))
     foreach ($name in $controlNames) { Set-Variable -Name $name -Value $window.FindName($name) }
     foreach ($name in @(
-        'Initialize-GraphWorker','Start-GraphOperation','Complete-GraphOperation','Get-OperationResultObject','Process-OperationOutput','Reset-InventoryControls',
+        'Initialize-GraphWorker','Start-GraphOperation','Complete-GraphOperation','Get-OperationResultObject','Process-OperationOutput','Reset-InventoryControls','Stop-InventoryLoad',
         'Get-DemoInventory','Open-SelectedDevicePortal','Cancel-PendingRecoveryAction','Set-InventoryLoadingState','Set-AuthenticationDisplay',
         'Update-DetailPanel','Update-FilteredCount','Get-DeviceFilter','Sync-RecoveryKeySearch','Refresh-DeviceFilter','Complete-DeviceSearch',
         'Set-DeviceInventory','Get-SelectedDevice','Clear-SecretDisplay','Update-ClipboardStatusForSelection',
@@ -193,6 +200,9 @@
     try {
         Set-DeviceInventory (Get-DemoInventory)
         Update-SelectionLayout
+        Assert-True -Condition ($null -eq $DeviceGrid.SelectedItem -and $null -eq $DeviceGrid.CurrentItem -and
+            -not $CopyPasswordButton.IsEnabled -and -not $CopyRecoveryKeyButton.IsEnabled) -Name 'Loading inventory does not preselect a recovery target'
+        $DeviceGrid.SelectedIndex=0
         $script:PortalAttempts=0
         function Start-Process { $script:PortalAttempts++ }
         function Show-Toast { param($Message,$Kind) }
@@ -226,6 +236,11 @@
         }
         $script:PendingSecretRequest=$null
         & $applySearch
+        & $keys $window $shortcut
+        Assert-True -Condition ($null -eq $DeviceGrid.SelectedItem -and $script:Actions.Count -eq 0) -Name 'A search that hides the selection cannot retarget the copy shortcut'
+        $confirmSearch=$mainAst.Find({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression.Extent.Text -eq '$SearchBox' -and $n.Member.Value -eq 'Add_PreviewKeyDown'},$true).Arguments[0].ScriptBlock.GetScriptBlock()
+        $enter=[pscustomobject]@{Key=[Windows.Input.Key]::Enter; IsRepeat=$false; KeyboardDevice=[pscustomobject]@{Modifiers=[Windows.Input.ModifierKeys]::None}; Handled=$false}
+        & $confirmSearch $SearchBox $enter
         & $keys $window $shortcut
         Assert-True -Condition ($script:Actions.Count -eq 1 -and $script:Actions[0] -eq 'DEMO-DEVICE-ALPHA' -and $CopyDeviceDetailsButton.IsEnabled) -Name 'Copy targets the new selection only after the filtered rows and details agree'
 
@@ -351,6 +366,7 @@
         & $applySearch
         $standaloneKey=[pscustomobject]@{id='aaaaaaaa-1111-4111-8111-111111111111';deviceId='33333333-3333-4333-8333-333333333333'}
         Set-DeviceInventory @(Merge-IntuneLapsDeviceData -BitLockerMetadata @($standaloneKey))
+        $DeviceGrid.SelectedIndex=0
         Assert-True -Condition ($UnmanagedHeading.Text -eq 'Recovery only' -and $UnmanagedDescription.Text -eq 'No matching Intune or Entra device record' -and
             $DetailDeviceName.Text.Contains($standaloneKey.deviceId) -and $EntraOnlyFilterContainer.Visibility -eq 'Collapsed' -and
             $BitLockerKeySelector.SelectedItem.Id -eq $standaloneKey.id) -Name 'A key-only snapshot shows its device ID without implying a directory or managed record'
@@ -365,7 +381,7 @@
         Set-DeviceInventory @(Merge-IntuneLapsDeviceData -BitLockerMetadata @($suffix,$unique))
         $DeviceGrid.SelectedIndex=0
         $SearchBox.Text='A2222222'
-        & $applySearch
+        & $confirmSearch $SearchBox $enter
         Assert-True -Condition ($DeviceGrid.Items.Count -eq 1 -and $DeviceGrid.SelectedItem.EntraDeviceId -eq $unique.deviceId -and
             $BitLockerKeySelector.SelectedItem.Id -eq $unique.id) -Name 'An ID suffix on the old device cannot steal an exact key prefix search'
         Set-DeviceInventory @(Merge-IntuneLapsDeviceData -BitLockerMetadata @($unique))
@@ -428,12 +444,19 @@
         $enrollment=[pscustomobject]@{id='77777777-7777-4777-8777-777777777777';azureADDeviceId=$unique.deviceId;deviceName='DEMO-DEVICE-BEFORE';operatingSystem='Windows'}
         Set-DeviceInventory @(Merge-IntuneLapsDeviceData -ManagedDevices @($enrollment) -BitLockerMetadata @($replacement))
         $operationsPath=$productionOperations
+        $waiting=$null
         $script:GraphPowerShell=$script:GraphRunspace=$null
         try {
             Initialize-GraphWorker
             $null=$script:GraphPowerShell.AddScript({
                 Import-Module Microsoft.PowerShell.Utility
                 $global:PSModuleAutoLoadingPreference='None'
+                $global:batchCount=0
+                function global:Start-Sleep {
+                    param([int]$Seconds)
+                    $global:waiting.Set()
+                    Microsoft.PowerShell.Utility\Start-Sleep -Seconds $Seconds
+                }
                 function global:Invoke-MgGraphRequest {
                     param($Method,$Uri,$Body,$ContentType,$OutputType,$ErrorAction)
                     switch -Wildcard ($Uri) {
@@ -441,6 +464,10 @@
                             return '{"value":[{"id":"88888888-8888-4888-8888-888888888888","azureADDeviceId":"22222222-2222-4222-8222-222222222222","deviceName":"DEMO-DEVICE-AFTER","operatingSystem":"Windows"}]}' | ConvertFrom-Json
                         }
                         '*/$batch' {
+                            $global:batchCount++
+                            if ($global:throttle) {
+                                return '{"responses":[{"id":"1","status":429,"headers":{"Retry-After":"25"}}]}' | ConvertFrom-Json
+                            }
                             return '{"responses":[{"id":"1","status":200,"body":{"value":[{"id":"99999999-9999-4999-8999-999999999999","displayName":"Assigned User"}]}}]}' | ConvertFrom-Json
                         }
                         '*/deviceLocalCredentials?*' {
@@ -454,6 +481,27 @@
                 }
             }).Invoke()
             if ($script:GraphPowerShell.HadErrors) { throw 'Failed to initialize the synthetic inventory worker.' }
+
+            # Stop the actual background sleep before a second request. The
+            # same worker must remain reusable without publishing partial data.
+            $session=$script:GraphRunspace.SessionStateProxy
+            $waiting=[Threading.ManualResetEventSlim]::new()
+            $session.SetVariable('waiting',$waiting)
+            $session.SetVariable('throttle',$true)
+            $priorRow=$DeviceGrid.SelectedItem
+            Set-InventoryLoadingState
+            $null=Start-GraphOperation -Name Inventory -Arguments @($modulePath)
+            if (-not $waiting.Wait(10000)) { throw 'Synthetic worker did not enter the retry delay.' }
+            Stop-InventoryLoad
+            $stopping=$script:CurrentOperation
+            if (-not $stopping.AsyncResult.AsyncWaitHandle.WaitOne(5000) -or
+                -not $stopping.StopAsyncResult.AsyncWaitHandle.WaitOne(5000)) { throw 'Cancellation did not interrupt the retry delay.' }
+            Process-OperationOutput
+            $session.SetVariable('throttle',$false)
+            Assert-True -Condition ($null -eq $script:CurrentOperation -and $session.GetVariable('batchCount') -eq 1 -and
+                $null -ne $priorRow -and [object]::ReferenceEquals($priorRow,$DeviceGrid.SelectedItem) -and
+                $RefreshButtonText.Text -eq 'Refresh' -and $CopyDeviceDetailsButton.IsEnabled -and $script:IsSignedIn) -Name 'Cancel interrupts a throttled batch and leaves the previous snapshot and selection intact'
+
             Set-InventoryLoadingState
             $null=Start-GraphOperation -Name Inventory -Arguments @($modulePath)
             if (-not $script:CurrentOperation.AsyncResult.AsyncWaitHandle.WaitOne(10000)) { throw 'Synthetic inventory worker timed out.' }
@@ -485,8 +533,70 @@
         finally {
             if ($null -ne $script:GraphPowerShell) { $script:GraphPowerShell.Dispose() }
             if ($null -ne $script:GraphRunspace) { $script:GraphRunspace.Dispose() }
+            if ($null -ne $waiting) { $waiting.Dispose() }
             $script:GraphPowerShell=$script:GraphRunspace=$null
         }
+
+        # A recovery-ready filter can remove the current row even though
+        # both devices still exist. An identical name is not a stable ID.
+        $a=[pscustomobject]@{id='77777777-7777-4777-8777-777777777777';azureADDeviceId=$suffix.deviceId;deviceName='DEMO-DEVICE-TWIN';operatingSystem='Windows'}
+        $b=[pscustomobject]@{id='88888888-8888-4888-8888-888888888888';azureADDeviceId='44444444-4444-4444-8444-444444444444';deviceName=$a.deviceName;operatingSystem='Windows'}
+        $backup=[pscustomobject]@{id=$b.azureADDeviceId}
+        $OnlyReadyCheckBox.IsChecked=$true
+        Set-DeviceInventory @(Merge-IntuneLapsDeviceData -ManagedDevices @($a,$b) -BitLockerMetadata @($suffix) -LapsMetadata @($backup))
+        $SearchBox.Text=$a.deviceName
+        & $confirmSearch $SearchBox $enter
+        Assert-True -Condition ($DeviceGrid.Items.Count -eq 2 -and $null -eq $DeviceGrid.SelectedItem) -Name 'Enter cannot guess which of two identically named devices to select'
+        Update-SelectionLayout
+        $gridPeer=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($DeviceGrid)
+        $peers=@($gridPeer.GetChildren() | Where-Object { $_ -is [Windows.Automation.Peers.DataGridItemAutomationPeer] })
+        foreach ($index in 0,1) {
+            $twin=$DeviceGrid.Items[$index]
+            $cell=$DeviceGrid.Columns[0].GetCellContent($twin)
+            $label=[Windows.Media.VisualTreeHelper]::GetChild($cell,0)
+            Assert-True -Condition ($peers[$index].GetName() -eq $twin.DeviceName -and
+                $peers[$index].GetHelpText().Contains($twin.EntraDeviceId) -and $label.ToolTip.Contains($twin.EntraDeviceId) -and
+                $label.ToolTip.Contains($twin.DeviceName)) -Name "Identical device names have distinct IDs in UI Automation and hover text (row $index)"
+        }
+        $DeviceGrid.SelectedItem=@($DeviceGrid.Items | Where-Object EntraDeviceId -eq $a.azureADDeviceId)[0]
+        Update-SelectionLayout
+        $identity=$window.FindName('DetailDeviceIdentity')
+        Assert-True -Condition ($identity.Text.Contains($a.azureADDeviceId) -and $identity.ActualHeight -gt 0 -and
+            $script:ActiveRecoveryTab -eq 'BitLocker') -Name 'The selected device shows its complete canonical Entra ID'
+        $seen=[Collections.Generic.List[object]]::new()
+        $observe=[Windows.Controls.SelectionChangedEventHandler]{
+            param($sender,$e)
+            foreach($row in $e.AddedItems){$seen.Add($row)}
+        }
+        $DeviceGrid.Add_SelectionChanged($observe)
+        $before=$script:Actions.Count
+        $enter.IsRepeat=$true
+        foreach($refresh in 1..2){
+            Set-InventoryLoadingState
+            Set-DeviceInventory @(Merge-IntuneLapsDeviceData -ManagedDevices @($a,$b) -LapsMetadata @($backup))
+            Restore-SecretActionControls
+            Update-SelectionLayout
+            & $confirmSearch $SearchBox $enter
+            & $keys $window $shortcut
+        }
+        $DeviceGrid.Remove_SelectionChanged($observe)
+        Assert-True -Condition ($DeviceGrid.Items.Count -eq 1 -and $seen.Count -eq 0 -and
+            $null -eq $DeviceGrid.SelectedItem -and $null -eq $DeviceGrid.CurrentItem -and $NoSelectionPanel.Visibility -eq 'Visible' -and
+            -not $CopyDeviceDetailsButton.IsEnabled -and -not $CopyPasswordButton.IsEnabled -and -not $RevealPasswordButton.IsEnabled -and
+            $BitLockerKeySelector.Items.Count -eq 0 -and $script:Actions.Count -eq $before) -Name 'Losing a filtered BitLocker device never arms another LAPS device, even with Enter held across two refreshes'
+        $OnlyReadyCheckBox.IsChecked=$false
+        $SearchBox.Clear()
+        & $applySearch
+        & $keys $window $shortcut
+        Assert-True -Condition ($null -eq $DeviceGrid.SelectedItem -and $script:Actions.Count -eq $before) -Name 'Removing filters does not silently restore a lost target'
+        $DeviceGrid.SelectedItem=@($DeviceGrid.Items | Where-Object EntraDeviceId -eq $b.azureADDeviceId)[0]
+        Update-SelectionLayout
+        & $keys $window $shortcut
+        Assert-True -Condition ($identity.Text.Contains($b.azureADDeviceId) -and $script:Actions.Count -eq $before+1) -Name 'Explicitly choosing the other ID updates details and restores its action'
+        Set-DeviceInventory @(Merge-IntuneLapsDeviceData -ManagedDevices @($a) -LapsMetadata @([pscustomobject]@{id=$a.azureADDeviceId}))
+        Restore-SecretActionControls
+        & $keys $window $shortcut
+        Assert-True -Condition ($null -eq $DeviceGrid.SelectedItem -and $script:Actions.Count -eq $before+1) -Name 'An unfiltered refresh cannot substitute a new Entra ID with the same name'
 
         # Invoke the real header through UI Automation. Unshown windows omit
         # the presenter from the root automation tree, so find its live peer.

@@ -23,7 +23,8 @@ I built Intune Device Workbench because I find Intune slow, and navigating from 
 - Identifies Entra-only records without assuming they are stale or safe to delete. **Recovery only** means backup metadata was returned without a matching Intune or Entra device in this snapshot. These rows stay out of the Entra-only filter.
 - Shows device, management, compliance, encryption, sync, and approximate Entra activity details, with a compact compliance badge beside the selected device name.
 - Copies the selected device name, actual primary user/UPN, serial number, and OS for a support ticket, without recovery secrets.
-- Keeps your sort order on refresh. If the selected device is still in the filtered results, Workbench keeps it and its active recovery tab. If a selected key disappears on that device, choose a replacement before copying or revealing it. This also applies when refresh finishes while you are typing a key prefix. Canceling a refresh keeps the last complete inventory.
+- Starts connected inventory with no selected device. Select a row and check its full Entra device ID in the details, especially when names match. Devices awaiting an Entra link show their Intune ID. Demo mode starts on a fictional example.
+- Keeps the sort order on refresh. The same visible Entra device keeps its recovery tab even after re-enrollment. If filtering or refreshing removes your selection, choose a device again. A missing key also requires a new choice, even if refresh finishes while you type its prefix. Canceling keeps the last complete inventory.
 - Searches by BitLocker key ID. Enter at least the first eight characters in device search to select a unique match on the selected device. The picker shows each full key ID. If a prefix matches several records, check the full ID and choose the correct one, even if the volume and backup time are identical.
 - Opens the selected device directly in the Intune or Entra admin center.
 - Retrieves one selected LAPS password or BitLocker recovery key only after an explicit copy or reveal action.
@@ -39,7 +40,7 @@ All screenshots, tests, and demo records use fictional `contoso` identities and 
 - `Microsoft.Graph.Authentication` 2.38.0 or later
 - A Microsoft Entra work or school account in the configured tenant
 
-Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.3`.
+Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.4`.
 
 ## Quick start
 
@@ -76,6 +77,8 @@ The older `M365Workbench.ps1`, `Launch-M365Workbench.cmd`, and `Tests/Test-M365W
 Each sign-in or reconnect reuses the secure `CurrentUser` cache when possible. If Microsoft requires interaction, Workbench displays a device code and opens the sign-in page in your default browser. The code, ticket details and recovery copies use `ClipboardClearSeconds` (45 seconds by default). The separate `RevealSeconds` setting controls how long a revealed password or key stays visible (20 seconds by default).
 
 Before showing a connected state, Workbench checks the account, tenant, and scopes and reads a device metadata page from Graph. A valid empty page also confirms the connection. If verification fails, the previous inventory stays visible and recovery actions are disabled. After restoring connectivity, select **Refresh** or **Retry connection**.
+
+During inventory refresh, Microsoft Graph can [throttle individual reads in a batch](https://learn.microsoft.com/en-us/graph/throttling). For primary-user lookups, Workbench retries only reads that returned HTTP 429, using the longest reported delay. Without a delay, it waits one second on the first retry and two on the second. The whole refresh allows two retry batches and 30 seconds of total retry waits. You can cancel during a wait. Mixed failures, invalid delays or exhausted retries stop the refresh without publishing partial results.
 
 By default, the first recovery action asks Windows to verify the current user with an available PIN, biometric, or Windows Hello method. That verification is remembered in process memory for ten minutes. If local Windows verification is unavailable, a fresh interactive Microsoft sign-in completed during app startup can satisfy the fallback for the remainder of the same fixed window. Otherwise, the app displays a new Microsoft device code without replacing or clearing the reusable Graph session. Conditional Access determines whether the Microsoft step also requires MFA; the app does not claim that a device-code completion is inherently MFA.
 
@@ -141,7 +144,7 @@ Intune Device Workbench handles privileged recovery material, so its recovery fl
 - Local verification is revoked when its fixed timer expires, when Windows locks or disconnects the session, and when the app closes.
 - The Microsoft fallback runs in a separate process-scoped Graph session, validates the configured tenant and account, requires a newly observed device code, and returns no token to the app.
 - Secrets are not intentionally written to files, logs, or PowerShell history.
-- Revealed secrets hide automatically. Copying again starts a new clipboard timer and keeps the original deadline for a visible or cached value. Workbench clears the clipboard only if it still contains the value the app copied.
+- **Reveal briefly** shows the value, countdown and **Hide now** at the top of the window. You can scroll a long password there. Copying again restarts the clipboard timer and keeps the original deadline for a revealed or cached value. Workbench clears the clipboard only if it still contains the value the app copied.
 - Reveal and clipboard deadlines use elapsed time, so changing the Windows clock cannot extend them. Busy clipboard cleanup retries; normal closing waits for pending cleanup rather than silently abandoning it.
 - Intune and recovery records are joined by Entra device ID, not mutable device name.
 - There is no bulk secret export path.
@@ -151,6 +154,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability. Never put production t
 ## Keyboard shortcuts
 
 - `Ctrl + F` focuses device search. A key ID search on the same device scrolls the matching ID or the key picker into view.
+- Press `Enter` in a nonempty search to select the sole matching device. With several matches, choose a row and check its ID.
 - Windows UI Automation identifies the active recovery tab and the direction of each sorted column.
 - `Ctrl + Shift + C` requests a copy from the active LAPS or BitLocker tab. Wait for search results to settle and close the key picker first. Check the selected device and key before copying.
 - Use **Copy details** for a support ticket. The grid disables its built-in row copy so that ticket data follows the same protected clipboard path.

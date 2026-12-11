@@ -109,7 +109,11 @@ namespace M365Workbench
         private readonly Queue<Request> pending = new Queue<Request>();
         private readonly Dictionary<string, Request> batch = new Dictionary<string, Request>();
         private readonly Dictionary<string, Request> devices = new Dictionary<string, Request>(StringComparer.OrdinalIgnoreCase);
-        public bool HasNext => pending.Count > 0;
+        // Bound the entire inventory refresh, including paginated assignments.
+        private int retries;
+        private int remainingWait = 30;
+        public int RetryAfterSeconds { get; private set; }
+        public bool HasNext => pending.Count > 0 || RetryAfterSeconds > 0;
 
         public PrimaryUserLookup(object[] managed)
         {
@@ -132,16 +136,44 @@ namespace M365Workbench
 
         public string NextBody()
         {
-            if (batch.Count != 0 || !HasNext) throw new InvalidOperationException("No batch is ready.");
+            if (!HasNext || (batch.Count != 0 && RetryAfterSeconds == 0))
+                throw new InvalidOperationException("No batch is ready.");
             var requests = new List<object>(20);
-            while (pending.Count > 0 && requests.Count < 20)
+            if (RetryAfterSeconds > 0)
             {
-                string id = (requests.Count + 1).ToString(CultureInfo.InvariantCulture);
-                var request = pending.Dequeue();
-                batch.Add(id, request);
-                requests.Add(new { id, method = "GET", url = request.Url });
+                // Preserve the original correlation IDs and exact page URLs.
+                // Never mix new work into a retry.
+                RetryAfterSeconds = 0;
+                foreach (var pair in batch)
+                    requests.Add(new { id = pair.Key, method = "GET", url = pair.Value.Url });
+            }
+            else
+            {
+                while (pending.Count > 0 && requests.Count < 20)
+                {
+                    string id = (requests.Count + 1).ToString(CultureInfo.InvariantCulture);
+                    var request = pending.Dequeue();
+                    batch.Add(id, request);
+                    requests.Add(new { id, method = "GET", url = request.Url });
+                }
             }
             return System.Text.Json.JsonSerializer.Serialize(new { requests });
+        }
+
+        private int DelayFor(PSObject record)
+        {
+            // Missing headers use exponential backoff. An unrecognized or
+            // excessive server delay ends this refresh instead of retrying early.
+            object headers = Field(record, "headers");
+            if (headers == null) return 1 << retries;
+            if (headers is not PSObject fields) return -1;
+            var header = fields.Properties["Retry-After"];
+            if (header == null) return 1 << retries;
+            object value = Field(fields, "Retry-After");
+            if (value is not (string or int or long) ||
+                !int.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out int seconds)) return -1;
+            return Math.Max(1, seconds);
         }
 
         public List<int> Accept(PSObject envelope)
@@ -167,12 +199,26 @@ namespace M365Workbench
             }
             // Inspect all statuses before any bodies, including out-of-order
             // failures where one response indicates a lost connection.
-            if (failures.Count != 0) return failures;
+            if (failures.Count != 0 && (invalid || retries >= 2 || failures.Exists(status => status != 429)))
+                return failures;
             if (invalid) throw new InvalidOperationException("Incomplete or invalid Intune primary-user batch response.");
 
+            int wait = 0;
             foreach (PSObject record in responses)
             {
-                var request = batch[(string)Field(record, "id")];
+                string id = (string)Field(record, "id");
+                var request = batch[id];
+                if (failures.Count != 0)
+                {
+                    if (Convert.ToInt64(Field(record, "status"), CultureInfo.InvariantCulture) == 429)
+                    {
+                        int delay = DelayFor(record);
+                        if (delay < 0 || delay > remainingWait) return failures;
+                        wait = Math.Max(wait, delay);
+                        continue;
+                    }
+                    batch.Remove(id);
+                }
                 var page = new InventoryPage(Field(record, "body") as PSObject, "/v1.0" + request.Path);
                 foreach (PSObject user in page.Items)
                 {
@@ -188,7 +234,14 @@ namespace M365Workbench
                     throw new InvalidOperationException("Intune primary-user pagination did not complete safely.");
                 pending.Enqueue(request);
             }
-            batch.Clear();
+            if (wait > 0)
+            {
+                retries++;
+                remainingWait -= wait;
+                RetryAfterSeconds = wait;
+                failures.Clear();
+            }
+            else batch.Clear();
             return failures;
         }
 
@@ -415,7 +468,7 @@ namespace M365Workbench
                 if (row.IsEntraOnly) EntraOnly++;
                 if (PreviousRow != null) continue;
                 if ((!string.IsNullOrEmpty(linked) && row.EntraDeviceId == linked) ||
-                    (pending != null && DeviceId(row.IntuneDeviceId) == pending)) PreviousRow = row;
+                    (pending != null && string.IsNullOrEmpty(row.EntraDeviceId) && DeviceId(row.IntuneDeviceId) == pending)) PreviousRow = row;
             }
         }
     }
@@ -424,8 +477,11 @@ namespace M365Workbench
     {
         public string IntuneDeviceId { get; }
         public string EntraDeviceId { get; }
+        public string IdentityDisplay => EntraDeviceId.Length > 0 ? "Entra device ID " + EntraDeviceId :
+            DeviceId(IntuneDeviceId) is string id ? "Intune device ID " + id : "Device ID unavailable";
         public string EntraObjectId { get; }
         public string DeviceName { get; }
+        public string DeviceToolTip => DeviceName + Environment.NewLine + IdentityDisplay;
         public string PrimaryUser { get; }
         public string UserPrincipalName { get; }
         public string SerialNumber { get; }

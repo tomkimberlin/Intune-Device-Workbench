@@ -1,13 +1,28 @@
 # Run the production recovery controls and timer against a synthetic clock and clipboard.
 & {
-    foreach ($name in @('Clear-SecretDisplay','Set-PasswordStatus','Set-BitLockerStatus','Update-ClipboardStatusForSelection','Set-ProtectedClipboardText','Complete-CredentialAction','Complete-BitLockerAction','Invoke-CredentialAction')) {
+    foreach ($name in @('New-WorkbenchWindow','Clear-SecretDisplay','Set-PasswordStatus','Set-BitLockerStatus','Update-ClipboardStatusForSelection','Set-ProtectedClipboardText','Complete-CredentialAction','Complete-BitLockerAction','Invoke-CredentialAction')) {
         $functionAst = $mainAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
         . ([scriptblock]::Create($functionAst.Extent.Text.Replace('M365Workbench.Security.SecureClipboard','M365Workbench.TestDoubles.SecureClipboard')))
     }
     $timer = $mainAst.Find({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression.Extent.Text -eq '$pollTimer' -and $n.Member.Value -eq 'Add_Tick' }, $true)
     $timerBody = $timer.Arguments[0].ScriptBlock.Extent.Text
     $tick = [scriptblock]::Create($timerBody.Substring(1,$timerBody.Length-2).Replace('M365Workbench.Security.SecureClipboard','M365Workbench.TestDoubles.SecureClipboard'))
-    $window = [Windows.Markup.XamlReader]::Parse($windowMarkup)
+    $window = New-WorkbenchWindow -Markup $windowMarkup -TextScalePercent 200
+    $strip = $window.FindName('RevealStrip')
+    $viewport = $window.FindName('RevealViewport')
+    $HideSecretButton = $window.FindName('HideSecretButton')
+    $hide = $mainAst.Find({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression.Extent.Text -eq '$HideSecretButton' -and $n.Member.Value -eq 'Add_Click' }, $true)
+    . ([scriptblock]::Create($hide.Extent.Text))
+    function Cancel-PendingRecoveryAction { }
+    function Update-RevealLayout {
+        # Minimum client area. Flush deferred visibility bindings without showing a window.
+        for ($i=0; $i -lt 2; $i++) {
+            $window.Content.Measure([Windows.Size]::new(824,441))
+            $window.Content.Arrange([Windows.Rect]::new(0,0,824,441))
+            $window.Content.UpdateLayout()
+            $null=$window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        }
+    }
     foreach ($name in @('AccountNameText','PasswordText','BitLockerKeyText','CopyAccountButton','CopyPasswordButtonText','CopyRecoveryKeyButtonText','RevealPasswordButton','RevealRecoveryKeyButton','PasswordStatusDot','BitLockerStatusDot','PasswordCountdownText','BitLockerCountdownText','BitLockerKeySelector')) {
         Set-Variable -Name $name -Value $window.FindName($name)
     }
@@ -53,13 +68,22 @@
             & $complete Copy $payload
             $clock.Now = $clock.Now.AddSeconds(19)
             & $complete Reveal $payload
+            Update-RevealLayout
+            $value = if ($kind -eq 'LAPS') { $PasswordText } else { $BitLockerKeyText }
+            $point = $HideSecretButton.TranslatePoint([Windows.Point]::new(0,0),$strip)
+            Assert-True -Condition ($strip.Visibility -eq 'Visible' -and $value.Visibility -eq 'Visible' -and
+                $value.ActualHeight -gt 0 -and $value.ActualWidth -gt 0 -and $viewport.ScrollableHeight -eq 0 -and
+                $HideSecretButton.IsEnabled -and $HideSecretButton.ActualWidth -gt 40 -and $HideSecretButton.ActualHeight -gt 0 -and
+                $point.Y -ge 0 -and $point.X -ge 0 -and $point.Y+$HideSecretButton.ActualHeight -le $strip.ActualHeight -and
+                $point.X+$HideSecretButton.ActualWidth -le $strip.ActualWidth) -Name "The full synthetic $kind value and Hide fit together at minimum size and 200% text"
             $clock.Now = $clock.Now.AddSeconds(19)
             & $complete Copy $payload
             & $tick
             Assert-True -Condition ($script:RevealedSecretKind -eq $kind -and $countdown.Text -like 'Hides automatically in 1 second*') -Name "Copying a visible $kind value preserves the original reveal deadline and countdown"
             $clock.Now = $clock.Now.AddSeconds(1)
             & $tick
-            Assert-True -Condition ($null -eq $script:RevealedSecretKind -and $null -eq $script:CurrentCredential -and $null -eq $script:CurrentBitLockerKey -and $countdown.Text -like '*clipboard clears in 44 seconds') -Name "After $kind hides, the clipboard countdown continues independently"
+            Update-RevealLayout
+            Assert-True -Condition ($strip.Visibility -eq 'Collapsed' -and $value.Text -like '•*' -and $null -eq $script:RevealedSecretKind -and $null -eq $script:CurrentCredential -and $null -eq $script:CurrentBitLockerKey -and $countdown.Text -like '*clipboard clears in 44 seconds') -Name "After $kind hides, the clipboard countdown continues independently"
 
             # The old countdown is valid only until the original item is removed.
             $clipboard = [M365Workbench.TestDoubles.SecureClipboard]
@@ -81,6 +105,16 @@
                 $null -eq $script:ClipboardDeviceId -and $null -eq $script:ClipboardRecoveryKeyId -and
                 $script:ClipboardClearAt -eq [DateTimeOffset]::MinValue -and $countdown.Text -like '*remains hidden until requested') -Name "Failed transfer after empty removes the stale $kind countdown and cleanup metadata"
         }
+        $long = [pscustomobject]@{ DeviceId=$device.EntraDeviceId; AccountName='DemoAdmin'; Password=('MW' * 60) }
+        Complete-CredentialAction Reveal $long
+        Update-RevealLayout
+        $viewport.ScrollToBottom()
+        Update-RevealLayout
+        $scrolled = $viewport.VerticalOffset
+        $HideSecretButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Update-RevealLayout
+        Assert-True -Condition ($scrolled -gt 0 -and $null -eq $long.Password -and $PasswordText.Text -like '•*' -and
+            $strip.Visibility -eq 'Collapsed') -Name 'Hide clears a long synthetic password from the scrolled display and its source'
         $maskShaped = [pscustomobject]@{ DeviceId=$device.EntraDeviceId; AccountName='DemoAdmin'; Password='••••••••••••••••' }
         Complete-CredentialAction Reveal $maskShaped
         Invoke-CredentialAction Reveal

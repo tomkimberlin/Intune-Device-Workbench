@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Intune Device Workbench · 2026.12.11.3"
+        Title="Intune Device Workbench · 2026.12.11.4"
         Width="1280" Height="780" MinWidth="840" MinHeight="480"
         WindowStartupLocation="CenterScreen"
         Background="#F5F7FB"
@@ -463,6 +463,7 @@
 
     <Style TargetType="DataGridRow">
       <Setter Property="AutomationProperties.Name" Value="{Binding DeviceName}"/>
+      <Setter Property="AutomationProperties.HelpText" Value="{Binding IdentityDisplay}"/>
       <Setter Property="Background" Value="White"/>
       <Setter Property="BorderBrush" Value="#E9EEF5"/>
       <Setter Property="BorderThickness" Value="0,0,0,1"/>
@@ -490,7 +491,48 @@
       <RowDefinition Height="Auto" MinHeight="40"/>
     </Grid.RowDefinitions>
 
+    <!-- The reveal occupies the title area so scrolling details cannot move
+         the value or Hide out of reach. Each value has a single text control. -->
+    <Border x:Name="RevealStrip" Grid.Row="0" Background="#EFF6FF" BorderBrush="#93C5FD" BorderThickness="0,0,0,1" Padding="18,6">
+      <Border.Style>
+        <Style TargetType="Border">
+          <Setter Property="Visibility" Value="Collapsed"/>
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding Visibility, ElementName=PasswordText}" Value="Visible"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+            <DataTrigger Binding="{Binding Visibility, ElementName=BitLockerKeyText}" Value="Visible"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </Border.Style>
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="2*" MaxWidth="240"/><ColumnDefinition Width="5*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center" Visibility="{Binding Visibility, ElementName=PasswordText}">
+          <TextBlock Text="LAPS password" FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding Text, ElementName=PasswordCountdownText}" Foreground="#1D4ED8" FontSize="10" TextWrapping="Wrap"/>
+        </StackPanel>
+        <StackPanel VerticalAlignment="Center" Visibility="{Binding Visibility, ElementName=BitLockerKeyText}">
+          <TextBlock Text="BitLocker key" FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding Text, ElementName=BitLockerCountdownText}" Foreground="#1D4ED8" FontSize="10" TextWrapping="Wrap"/>
+        </StackPanel>
+        <ScrollViewer x:Name="RevealViewport" Grid.Column="1" Margin="12,0" VerticalAlignment="Center" MaxHeight="112"
+                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <TextBlock x:Name="PasswordText" Visibility="Collapsed" FontFamily="Cascadia Mono, Consolas" FontSize="16" FontWeight="SemiBold" Foreground="#0F172A" TextWrapping="Wrap"/>
+            <TextBlock x:Name="BitLockerKeyText" Visibility="Collapsed" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A" TextWrapping="Wrap"/>
+          </StackPanel>
+        </ScrollViewer>
+        <Button x:Name="HideSecretButton" Grid.Column="2" Content="Hide now" Style="{StaticResource SecondaryButton}" FontSize="12"
+                VerticalAlignment="Center" ToolTip="Hide the revealed value (Esc)" AutomationProperties.AcceleratorKey="Esc"/>
+      </Grid>
+    </Border>
+
     <Border Grid.Row="0" Background="White" BorderBrush="#E4E9F0" BorderThickness="0,0,0,1">
+      <Border.Style>
+        <Style TargetType="Border">
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding Visibility, ElementName=RevealStrip}" Value="Visible"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </Border.Style>
       <Grid Margin="24,0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="13"/><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*" MaxWidth="380"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border Width="46" Height="46" CornerRadius="13" VerticalAlignment="Center">
@@ -542,7 +584,7 @@
           <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#64748B" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           <TextBox x:Name="SearchBox" Grid.Column="1" BorderThickness="0" Background="Transparent" FontSize="14" Foreground="{StaticResource TextBrush}" VerticalContentAlignment="Center" Padding="2,8,0,8" AutomationProperties.Name="Search computers" AutomationProperties.AcceleratorKey="Ctrl+F" AutomationProperties.HelpText="{Binding Text, ElementName=SearchHint}" ToolTip="{Binding Text, ElementName=SearchHint}"/>
-          <TextBlock x:Name="SearchHint" Grid.Column="1" Text="Search computer, user, serial, or model" Foreground="#64748B" FontSize="14" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="SearchHint" Grid.Column="1" Text="Search computer, user, serial, or model. Enter selects a single match." Foreground="#64748B" FontSize="14" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0" TextTrimming="CharacterEllipsis"/>
           <Border Grid.Column="2" Background="#F1F5F9" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="5" Padding="6,3" Margin="4,0,6,0" VerticalAlignment="Center" HorizontalAlignment="Right" IsHitTestVisible="False" Visibility="{Binding Visibility, ElementName=SearchHint}">
             <TextBlock Text="Ctrl+F" Foreground="#475569" FontSize="10" FontWeight="SemiBold"/>
           </Border>
@@ -584,6 +626,7 @@
                     AutoGenerateColumns="False"
                     IsReadOnly="True"
                     SelectionMode="Single"
+                    IsSynchronizedWithCurrentItem="False"
                     SelectionUnit="FullRow"
                     HeadersVisibility="Column"
                     GridLinesVisibility="None"
@@ -691,7 +734,7 @@
                 </DataGridTemplateColumn.CellStyle>
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate>
-                    <TextBlock Text="{Binding DeviceName}" FontWeight="SemiBold" Foreground="#183153" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding DeviceName}" Margin="12,0"/>
+                    <TextBlock Text="{Binding DeviceName}" ToolTip="{Binding DeviceToolTip}" FontWeight="SemiBold" Foreground="#183153" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="12,0"/>
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
@@ -833,7 +876,7 @@
         </Border>
       </Grid>
 
-      <Border Grid.Column="1" Background="White" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18">
+      <Border Grid.Column="1" Background="White" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18,12">
         <Grid>
           <Grid x:Name="NoSelectionPanel" VerticalAlignment="Center">
             <Grid.RowDefinitions>
@@ -897,9 +940,10 @@
                   </Border>
                 </Grid>
                 <TextBlock x:Name="DetailUserPrincipalName" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DetailDeviceIdentity" Text="{Binding SelectedItem.IdentityDisplay, ElementName=DeviceGrid}" Foreground="#475569" FontSize="10.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
               </StackPanel>
 
-              <Grid Margin="0,11,0,0">
+              <Grid Margin="0,7,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Button x:Name="OpenIntuneButton" Grid.Column="0" Style="{StaticResource PortalLinkButton}" ToolTipService.ShowOnDisabled="True" IsEnabled="False" AutomationProperties.Name="Open selected device in Intune">
                   <DockPanel>
@@ -922,7 +966,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Background="#F1F5F9" CornerRadius="9" Padding="3" Margin="0,14,0,0">
+              <Border Background="#F1F5F9" CornerRadius="9" Padding="3" Margin="0,9,0,0">
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                   <Button x:Name="LapsTabButton" Grid.Column="0" Content="LAPS" Style="{StaticResource RecoveryTab}"/>
@@ -935,7 +979,16 @@
                   <StackPanel>
                     <TextBlock Text="LOCAL ADMINISTRATOR" Foreground="#64748B" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
                     <TextBlock x:Name="AccountNameText" Text="Account name not loaded" Foreground="#334155" FontSize="13" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="PasswordText" Text="••••••••••••••••" FontFamily="Cascadia Mono, Consolas" FontSize="18" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                    <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="18" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,10,0,0" TextWrapping="Wrap">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Text" Value="••••••••••••••••"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Visibility, ElementName=PasswordText}" Value="Visible"><Setter Property="Text" Value="Shown above"/></DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
                     <Grid Margin="0,5,0,0">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                       <Ellipse x:Name="PasswordStatusDot" Width="6" Height="6" Fill="#94A3B8" Margin="0,4,6,0" VerticalAlignment="Top"/>
@@ -983,7 +1036,16 @@
                       <TextBlock x:Name="BitLockerVolumeText" Text="No recovery key" Foreground="#334155" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                       <TextBlock x:Name="BitLockerKeyIdText" Foreground="#475569" FontSize="10" FontFamily="Cascadia Mono, Consolas" Margin="8,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"/>
                     </WrapPanel>
-                    <TextBlock x:Name="BitLockerKeyText" Text="••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,7,0,0" TextWrapping="Wrap" LineHeight="19"/>
+                    <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,7,0,0" TextWrapping="Wrap" LineHeight="19">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Text" Value="••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Visibility, ElementName=BitLockerKeyText}" Value="Visible"><Setter Property="Text" Value="Shown above"/></DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
                     <Grid Margin="0,6,0,0">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                       <Ellipse x:Name="BitLockerStatusDot" Width="6" Height="6" Fill="#94A3B8" Margin="0,4,6,0" VerticalAlignment="Top"/>
