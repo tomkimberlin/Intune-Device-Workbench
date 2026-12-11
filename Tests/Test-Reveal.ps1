@@ -67,15 +67,27 @@
                 $script:ClipboardClearAt -eq $clock.Now.AddSeconds(44)) -Name "Repeated $kind copies renew the clipboard timer without extending the hidden cache"
             & $complete Copy $payload
             $clock.Now = $clock.Now.AddSeconds(19)
+            # Change the simulated monitor scale while the header is hidden.
+            # A collapsed ScrollViewer can otherwise measure zero on its next use.
+            Update-RevealLayout
+            $scale = if ($kind -eq 'LAPS') { 1.25 } else { 1.5 }
+            $root = $window.Content
+            while ($null -ne ($parent = [Windows.Media.VisualTreeHelper]::GetParent($root))) { $root = $parent }
+            [Windows.Media.VisualTreeHelper]::SetRootDpi($root,[Windows.DpiScale]::new($scale,$scale))
+            $root.InvalidateMeasure()
+            Update-RevealLayout
             & $complete Reveal $payload
             Update-RevealLayout
             $value = if ($kind -eq 'LAPS') { $PasswordText } else { $BitLockerKeyText }
+            $top = $value.TranslatePoint([Windows.Point]::new(0,0),$viewport).Y
             $point = $HideSecretButton.TranslatePoint([Windows.Point]::new(0,0),$strip)
             Assert-True -Condition ($strip.Visibility -eq 'Visible' -and $value.Visibility -eq 'Visible' -and
                 $value.ActualHeight -gt 0 -and $value.ActualWidth -gt 0 -and $viewport.ScrollableHeight -eq 0 -and
+                [Math]::Abs([Windows.Media.VisualTreeHelper]::GetDpi($value).DpiScaleX-$scale) -lt 0.001 -and
+                $top -ge -0.5 -and $top+$value.ActualHeight -le $viewport.ViewportHeight+0.5 -and
                 $HideSecretButton.IsEnabled -and $HideSecretButton.ActualWidth -gt 40 -and $HideSecretButton.ActualHeight -gt 0 -and
                 $point.Y -ge 0 -and $point.X -ge 0 -and $point.Y+$HideSecretButton.ActualHeight -le $strip.ActualHeight -and
-                $point.X+$HideSecretButton.ActualWidth -le $strip.ActualWidth) -Name "The full synthetic $kind value and Hide fit together at minimum size and 200% text"
+                $point.X+$HideSecretButton.ActualWidth -le $strip.ActualWidth) -Name "The full synthetic $kind value and Hide fit together at minimum size, 200% text and DPI scale $scale (viewport $($viewport.ViewportHeight))"
             $clock.Now = $clock.Now.AddSeconds(19)
             & $complete Copy $payload
             & $tick
@@ -83,7 +95,7 @@
             $clock.Now = $clock.Now.AddSeconds(1)
             & $tick
             Update-RevealLayout
-            Assert-True -Condition ($strip.Visibility -eq 'Collapsed' -and $value.Text -like '•*' -and $null -eq $script:RevealedSecretKind -and $null -eq $script:CurrentCredential -and $null -eq $script:CurrentBitLockerKey -and $countdown.Text -like '*clipboard clears in 44 seconds') -Name "After $kind hides, the clipboard countdown continues independently"
+            Assert-True -Condition ($strip.Visibility -ne 'Visible' -and $value.Visibility -eq 'Collapsed' -and $value.Text -like '•*' -and $null -eq $script:RevealedSecretKind -and $null -eq $script:CurrentCredential -and $null -eq $script:CurrentBitLockerKey -and $countdown.Text -like '*clipboard clears in 44 seconds') -Name "After $kind hides, the clipboard countdown continues independently"
 
             # The old countdown is valid only until the original item is removed.
             $clipboard = [M365Workbench.TestDoubles.SecureClipboard]
@@ -105,16 +117,20 @@
                 $null -eq $script:ClipboardDeviceId -and $null -eq $script:ClipboardRecoveryKeyId -and
                 $script:ClipboardClearAt -eq [DateTimeOffset]::MinValue -and $countdown.Text -like '*remains hidden until requested') -Name "Failed transfer after empty removes the stale $kind countdown and cleanup metadata"
         }
-        $long = [pscustomobject]@{ DeviceId=$device.EntraDeviceId; AccountName='DemoAdmin'; Password=('MW' * 60) }
-        Complete-CredentialAction Reveal $long
-        Update-RevealLayout
-        $viewport.ScrollToBottom()
-        Update-RevealLayout
-        $scrolled = $viewport.VerticalOffset
-        $HideSecretButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-        Update-RevealLayout
-        Assert-True -Condition ($scrolled -gt 0 -and $null -eq $long.Password -and $PasswordText.Text -like '•*' -and
-            $strip.Visibility -eq 'Collapsed') -Name 'Hide clears a long synthetic password from the scrolled display and its source'
+        foreach ($attempt in 1,2) {
+            $long = [pscustomobject]@{ DeviceId=$device.EntraDeviceId; AccountName='DemoAdmin'; Password=('MW' * 150) }
+            Complete-CredentialAction Reveal $long
+            Update-RevealLayout
+            $top = $PasswordText.TranslatePoint([Windows.Point]::new(0,0),$viewport).Y
+            $viewport.ScrollToBottom()
+            Update-RevealLayout
+            $end = $PasswordText.TranslatePoint([Windows.Point]::new(0,$PasswordText.ActualHeight),$viewport).Y
+            $reachedEnd = $viewport.VerticalOffset -gt 0 -and $end -le $viewport.ViewportHeight+0.5
+            $HideSecretButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+            Update-RevealLayout
+            Assert-True -Condition ([Math]::Abs($top) -lt 0.5 -and $reachedEnd -and $null -eq $long.Password -and
+                $PasswordText.Visibility -eq 'Collapsed' -and $PasswordText.Text -like '•*' -and $strip.Visibility -ne 'Visible') -Name "Long password reveal $attempt scrolls from start to end and Hide clears the display and source"
+        }
         $maskShaped = [pscustomobject]@{ DeviceId=$device.EntraDeviceId; AccountName='DemoAdmin'; Password='••••••••••••••••' }
         Complete-CredentialAction Reveal $maskShaped
         Invoke-CredentialAction Reveal
