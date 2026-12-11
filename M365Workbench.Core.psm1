@@ -27,7 +27,7 @@ function ConvertTo-LapsDateTimeOffset {
         [object]$Value
     )
 
-    if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) {
+    if ($null -eq $Value -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) {
         return $null
     }
 
@@ -56,6 +56,7 @@ function Get-WorkbenchTimeoutSeconds {
 function ConvertTo-DeviceId {
     param([AllowNull()][object]$Value)
 
+    if ($Value -isnot [string] -and $Value -isnot [guid]) { return }
     $id = [guid]::Empty
     if ([guid]::TryParse([string]$Value, [ref]$id) -and $id -ne [guid]::Empty) {
         return $id.ToString('D')
@@ -130,17 +131,16 @@ function Get-DeviceAdminPortalUri {
 function ConvertTo-DisplayDate {
     param(
         [AllowNull()]
-        [object]$Value,
+        [Nullable[DateTimeOffset]]$Value,
 
         [string]$EmptyText = [string][char]0x2014
     )
 
-    $date = ConvertTo-LapsDateTimeOffset -Value $Value
-    if ($null -eq $date) {
+    if ($null -eq $Value) {
         return $EmptyText
     }
 
-    return $date.ToLocalTime().ToString('MMM d, yyyy h:mm tt')
+    return $Value.ToLocalTime().ToString('MMM d, yyyy h:mm tt')
 }
 
 function Get-DeviceCompliancePresentation {
@@ -246,6 +246,9 @@ function Test-BitLockerRecoveryKey {
 function New-LapsDeviceRow {
     param(
         [AllowNull()]
+        [string]$EntraDeviceId,
+
+        [AllowNull()]
         [object]$ManagedDevice,
 
         [AllowNull()]
@@ -261,68 +264,65 @@ function New-LapsDeviceRow {
         [System.Collections.IDictionary]$PrimaryUsersByManagedDeviceId
     )
 
-    $deviceName = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'deviceName')
+    # Cache the optional property bags once per row. The null-conditional
+    # lookups preserve missing fields without a pipeline call per property.
+    $managed = ($ManagedDevice ?? [pscustomobject]@{}).PSObject.Properties
+    $entra = ($EntraDevice ?? [pscustomobject]@{}).PSObject.Properties
+    $laps = ($LapsMetadata ?? [pscustomobject]@{}).PSObject.Properties
+    $isIntuneManaged = $null -ne $ManagedDevice
+    $isEntraOnly = -not $isIntuneManaged -and $null -ne $EntraDevice
+    $isRecoveryMetadataOnly = -not $isIntuneManaged -and $null -eq $EntraDevice
+    $deviceName = [string]$managed['deviceName']?.Value
     if ([string]::IsNullOrWhiteSpace($deviceName)) {
-        $deviceName = [string](Get-PropertyValue -InputObject $LapsMetadata -Name 'deviceName')
+        $deviceName = [string]$laps['deviceName']?.Value
     }
     if ([string]::IsNullOrWhiteSpace($deviceName)) {
-        $deviceName = [string](Get-PropertyValue -InputObject $EntraDevice -Name 'displayName')
+        $deviceName = [string]$entra['displayName']?.Value
     }
     if ([string]::IsNullOrWhiteSpace($deviceName)) {
-        $deviceName = 'Unnamed device'
-    }
-
-    $entraDeviceId = ConvertTo-DeviceId (Get-PropertyValue $ManagedDevice 'azureADDeviceId')
-    if (-not $entraDeviceId) {
-        $entraDeviceId = ConvertTo-DeviceId (Get-PropertyValue $LapsMetadata 'id')
-    }
-    if (-not $entraDeviceId) {
-        $entraDeviceId = ConvertTo-DeviceId (Get-PropertyValue $EntraDevice 'deviceId')
-    }
-    if (-not $entraDeviceId) {
-        foreach ($item in $BitLockerMetadata) {
-            $entraDeviceId = ConvertTo-DeviceId (Get-PropertyValue $item 'deviceId')
-            if ($entraDeviceId) { break }
-        }
+        $deviceName = if ($EntraDeviceId) { "Device ID $EntraDeviceId" } else { 'Unnamed device' }
     }
 
     # Device-level user fields describe enrollment, not current primary-user
     # assignment. Only a successful /managedDevices/{id}/users read is authority.
-    $managedId = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'id')
-    $primaryUser = if ($null -eq $ManagedDevice) { 'Unassigned' } else { 'Unavailable' }
+    $managedId = [string]$managed['id']?.Value
+    $entraObjectId = [string]$entra['id']?.Value
+    $primaryUser = if ($isEntraOnly) { 'Unassigned' } else { 'Unavailable' }
     $userPrincipalName = ''
-    if ($null -ne $PrimaryUsersByManagedDeviceId -and $PrimaryUsersByManagedDeviceId.Contains($managedId)) {
-        $assignedUsers = @($PrimaryUsersByManagedDeviceId[$managedId])
-        $names = @($assignedUsers | ForEach-Object {
-            $name = [string](Get-PropertyValue -InputObject $_ -Name 'displayName')
-            if ([string]::IsNullOrWhiteSpace($name)) { $name = [string](Get-PropertyValue -InputObject $_ -Name 'userPrincipalName') }
+    if ($null -ne $PrimaryUsersByManagedDeviceId -and $PrimaryUsersByManagedDeviceId.Contains($managedId) -and
+        $null -ne $PrimaryUsersByManagedDeviceId[$managedId]) {
+        $names = [System.Collections.Generic.List[string]]::new()
+        $upns = [System.Collections.Generic.List[string]]::new()
+        foreach ($user in $PrimaryUsersByManagedDeviceId[$managedId]) {
+            $name = [string]$user.PSObject.Properties['displayName']?.Value
+            $upn = [string]$user.PSObject.Properties['userPrincipalName']?.Value
+            if (-not [string]::IsNullOrWhiteSpace($upn)) { $upns.Add($upn) }
+            if ([string]::IsNullOrWhiteSpace($name)) { $name = $upn }
             if ([string]::IsNullOrWhiteSpace($name)) { $name = 'Assigned user (details unavailable)' }
-            $name
-        })
+            $names.Add($name)
+        }
         $primaryUser = if ($names.Count -eq 0) { 'Unassigned' } else { $names -join '; ' }
-        $userPrincipalName = (@($assignedUsers | ForEach-Object {
-            [string](Get-PropertyValue -InputObject $_ -Name 'userPrincipalName')
-        } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join '; ')
+        $userPrincipalName = $upns -join '; '
     }
 
-    $lastSync = ConvertTo-LapsDateTimeOffset -Value (Get-PropertyValue -InputObject $ManagedDevice -Name 'lastSyncDateTime')
-    $lastBackup = ConvertTo-LapsDateTimeOffset -Value (Get-PropertyValue -InputObject $LapsMetadata -Name 'lastBackupDateTime')
-    $refreshDate = ConvertTo-LapsDateTimeOffset -Value (Get-PropertyValue -InputObject $LapsMetadata -Name 'refreshDateTime')
+    $lastSync = ConvertTo-LapsDateTimeOffset -Value $managed['lastSyncDateTime']?.Value
+    $lastBackup = ConvertTo-LapsDateTimeOffset -Value $laps['lastBackupDateTime']?.Value
+    $refreshDate = ConvertTo-LapsDateTimeOffset -Value $laps['refreshDateTime']?.Value
     $lapsAvailable = $null -ne $LapsMetadata -and [bool]$entraDeviceId
-    $model = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'model')
+    $model = [string]$managed['model']?.Value
     if ([string]::IsNullOrWhiteSpace($model)) {
-        $model = [string](Get-PropertyValue -InputObject $EntraDevice -Name 'model')
+        $model = [string]$entra['model']?.Value
     }
-    $serialNumber = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'serialNumber')
-    $osVersion = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'osVersion')
+    $serialNumber = [string]$managed['serialNumber']?.Value
+    $osVersion = [string]$managed['osVersion']?.Value
     if ([string]::IsNullOrWhiteSpace($osVersion)) {
-        $osVersion = [string](Get-PropertyValue -InputObject $EntraDevice -Name 'operatingSystemVersion')
+        $osVersion = [string]$entra['operatingSystemVersion']?.Value
     }
-    $manufacturer = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'manufacturer')
+    $manufacturer = [string]$managed['manufacturer']?.Value
     if ([string]::IsNullOrWhiteSpace($manufacturer)) {
-        $manufacturer = [string](Get-PropertyValue -InputObject $EntraDevice -Name 'manufacturer')
+        $manufacturer = [string]$entra['manufacturer']?.Value
     }
-    $complianceState = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'complianceState')
+    $complianceState = [string]$managed['complianceState']?.Value
 
     $bitLockerKeys = [System.Collections.Generic.List[object]]::new()
     foreach ($metadata in @($BitLockerMetadata)) {
@@ -330,14 +330,14 @@ function New-LapsDeviceRow {
             continue
         }
 
-        $keyId = ConvertTo-DeviceId (Get-PropertyValue $metadata 'id')
-        $keyDeviceId = ConvertTo-DeviceId (Get-PropertyValue $metadata 'deviceId')
+        $keyId = ConvertTo-DeviceId $metadata.PSObject.Properties['id']?.Value
+        $keyDeviceId = ConvertTo-DeviceId $metadata.PSObject.Properties['deviceId']?.Value
         if (-not $keyId -or -not $keyDeviceId -or $keyDeviceId -ne $entraDeviceId) {
             continue
         }
 
-        $created = ConvertTo-LapsDateTimeOffset -Value (Get-PropertyValue -InputObject $metadata -Name 'createdDateTime')
-        $volumeType = Get-PropertyValue -InputObject $metadata -Name 'volumeType'
+        $created = ConvertTo-LapsDateTimeOffset -Value $metadata.PSObject.Properties['createdDateTime']?.Value
+        $volumeType = $metadata.PSObject.Properties['volumeType']?.Value
         $volumeDisplay = ConvertTo-BitLockerVolumeDisplay -Value $volumeType
         $createdDisplay = ConvertTo-DisplayDate -Value $created
         $bitLockerKeys.Add([pscustomobject]@{
@@ -347,46 +347,57 @@ function New-LapsDeviceRow {
             CreatedDisplay  = $createdDisplay
             VolumeType      = [string]$volumeType
             VolumeDisplay   = $volumeDisplay
-            SelectorDisplay = "$volumeDisplay  •  $createdDisplay"
+            SelectorDisplay = "$volumeDisplay  •  $createdDisplay  •  ID $keyId"
         })
     }
-    $orderedBitLockerKeys = @($bitLockerKeys | Sort-Object -Property @{ Expression = {
-        if ($null -eq $_.CreatedDateTime) { [DateTimeOffset]::MinValue } else { $_.CreatedDateTime }
-    }; Descending = $true })
+    if ($bitLockerKeys.Count -gt 1) {
+        $orderedBitLockerKeys = @($bitLockerKeys | Sort-Object -Property @{
+            Expression = { $_.CreatedDateTime ?? [DateTimeOffset]::MinValue }
+            Descending = $true
+        }, Id)
+    }
+    else {
+        $orderedBitLockerKeys = $bitLockerKeys.ToArray()
+    }
     $bitLockerAvailable = $orderedBitLockerKeys.Count -gt 0
     $newestBitLockerDate = if ($bitLockerAvailable) { $orderedBitLockerKeys[0].CreatedDateTime } else { $null }
 
-    $operatingSystem = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'operatingSystem')
+    $operatingSystem = [string]$managed['operatingSystem']?.Value
     if ([string]::IsNullOrWhiteSpace($operatingSystem)) {
-        $operatingSystem = [string](Get-PropertyValue -InputObject $EntraDevice -Name 'operatingSystem')
+        $operatingSystem = [string]$entra['operatingSystem']?.Value
     }
     if ([string]::IsNullOrWhiteSpace($operatingSystem) -and $null -ne $LapsMetadata) {
         $operatingSystem = 'Windows'
     }
 
-    $entraLastSignIn = ConvertTo-LapsDateTimeOffset -Value (Get-PropertyValue -InputObject $EntraDevice -Name 'approximateLastSignInDateTime')
-    $enrolledDate = ConvertTo-LapsDateTimeOffset -Value (Get-PropertyValue -InputObject $ManagedDevice -Name 'enrolledDateTime')
-    $isEncryptedValue = Get-PropertyValue -InputObject $ManagedDevice -Name 'isEncrypted'
-    $isEncryptedDisplay = if ($null -eq $isEncryptedValue) { [string][char]0x2014 } elseif ([bool]$isEncryptedValue) { 'Yes' } else { 'No' }
-    $managementAgent = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'managementAgent')
+    $entraLastSignIn = ConvertTo-LapsDateTimeOffset -Value $entra['approximateLastSignInDateTime']?.Value
+    $enrolledDate = ConvertTo-LapsDateTimeOffset -Value $managed['enrolledDateTime']?.Value
+    $isEncryptedValue = $managed['isEncrypted']?.Value
+    # In PowerShell even the string 'false' is truthy. Only report actual booleans.
+    if ($isEncryptedValue -isnot [bool]) { $isEncryptedValue = $null }
+    $isEncryptedDisplay = if ($null -eq $isEncryptedValue) { [string][char]0x2014 } elseif ($isEncryptedValue) { 'Yes' } else { 'No' }
+    $managementAgent = [string]$managed['managementAgent']?.Value
     if ([string]::IsNullOrWhiteSpace($managementAgent)) { $managementAgent = [string][char]0x2014 }
-    $enrollmentType = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'deviceEnrollmentType')
+    $enrollmentType = [string]$managed['deviceEnrollmentType']?.Value
     if ([string]::IsNullOrWhiteSpace($enrollmentType)) { $enrollmentType = [string][char]0x2014 }
 
-    $isIntuneManaged = $null -ne $ManagedDevice
-    $source = if ($isIntuneManaged) { 'Microsoft Intune' } else { 'Microsoft Entra' }
-    $managementStateDisplay = if ($isIntuneManaged) { 'Intune managed' } else { 'Entra only' }
-    $managementStateDescription = if ($isIntuneManaged) {
-        'A matching Microsoft Intune managed-device record was found.'
+    if ($isIntuneManaged) {
+        $source = 'Microsoft Intune'
+        $managementStateDisplay = 'Intune managed'
+        $managementStateDescription = 'A matching Microsoft Intune managed-device record was found.'
+        $lastSyncDisplay = ConvertTo-DisplayDate -Value $lastSync -EmptyText 'Never'
+    }
+    elseif ($isEntraOnly) {
+        $source = 'Microsoft Entra'
+        $managementStateDisplay = 'Entra only'
+        $managementStateDescription = 'This device exists in Microsoft Entra with no matching Intune managed-device record. It may be intentionally unmanaged, unenrolled, or stale.'
+        $lastSyncDisplay = 'Not in Intune'
     }
     else {
-        'This device exists in Microsoft Entra with no matching Intune managed-device record. It may be intentionally unmanaged, unenrolled, or stale.'
-    }
-    $lastSyncDisplay = if ($isIntuneManaged) {
-        ConvertTo-DisplayDate -Value $lastSync -EmptyText 'Never'
-    }
-    else {
-        'Not in Intune'
+        $source = 'Recovery metadata'
+        $managementStateDisplay = 'Recovery only'
+        $managementStateDescription = 'Recovery metadata was returned without a matching Microsoft Entra or Intune device record.'
+        $lastSyncDisplay = 'No Intune record'
     }
     $searchText = @(
         $deviceName
@@ -397,17 +408,17 @@ function New-LapsDeviceRow {
         $manufacturer
         $osVersion
         $entraDeviceId
-        [string](Get-PropertyValue -InputObject $EntraDevice -Name 'id')
+        $entraObjectId
         $source
         $managementStateDisplay
         $lastSyncDisplay
-        @($orderedBitLockerKeys | ForEach-Object { $_.Id })
+        foreach ($key in $orderedBitLockerKeys) { $key.Id }
     ) -join ' '
 
     [pscustomobject]@{
-        IntuneDeviceId       = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'id')
+        IntuneDeviceId       = $managedId
         EntraDeviceId        = [string]$entraDeviceId
-        EntraObjectId        = [string](Get-PropertyValue -InputObject $EntraDevice -Name 'id')
+        EntraObjectId        = $entraObjectId
         DeviceName           = $deviceName
         PrimaryUser          = $primaryUser
         UserPrincipalName    = $userPrincipalName
@@ -433,13 +444,13 @@ function New-LapsDeviceRow {
         BitLockerNewestDateTime = $newestBitLockerDate
         BitLockerNewestDisplay  = ConvertTo-DisplayDate -Value $newestBitLockerDate
         RecoveryAvailable    = [bool]($lapsAvailable -or $bitLockerAvailable)
-        TrustType            = [string](Get-PropertyValue -InputObject $EntraDevice -Name 'trustType')
-        TrustTypeDisplay     = ConvertTo-TrustTypeDisplay -Value (Get-PropertyValue -InputObject $EntraDevice -Name 'trustType')
-        EntraAccountEnabled  = Get-PropertyValue -InputObject $EntraDevice -Name 'accountEnabled'
+        TrustType            = [string]$entra['trustType']?.Value
+        TrustTypeDisplay     = ConvertTo-TrustTypeDisplay -Value $entra['trustType']?.Value
+        EntraAccountEnabled  = $entra['accountEnabled']?.Value
         EntraLastSignInDateTime = $entraLastSignIn
         EntraLastSignInDisplay  = ConvertTo-DisplayDate -Value $entraLastSignIn
-        DeviceOwnerType      = [string](Get-PropertyValue -InputObject $ManagedDevice -Name 'managedDeviceOwnerType')
-        DeviceOwnerDisplay   = ConvertTo-OwnerTypeDisplay -Value (Get-PropertyValue -InputObject $ManagedDevice -Name 'managedDeviceOwnerType')
+        DeviceOwnerType      = [string]$managed['managedDeviceOwnerType']?.Value
+        DeviceOwnerDisplay   = ConvertTo-OwnerTypeDisplay -Value $managed['managedDeviceOwnerType']?.Value
         DeviceEnrollmentType = $enrollmentType
         ManagementAgent     = $managementAgent
         IsEncrypted         = $isEncryptedValue
@@ -448,7 +459,8 @@ function New-LapsDeviceRow {
         EnrolledDateDisplay = ConvertTo-DisplayDate -Value $enrolledDate
         InventorySource      = $source
         IsIntuneManaged      = $isIntuneManaged
-        IsEntraOnly          = -not $isIntuneManaged
+        IsEntraOnly          = $isEntraOnly
+        IsRecoveryMetadataOnly = $isRecoveryMetadataOnly
         ManagementStateDisplay = $managementStateDisplay
         ManagementStateDescription = $managementStateDescription
         IsStale              = $isIntuneManaged -and $null -ne $lastSync -and $lastSync -lt [DateTimeOffset]::Now.AddDays(-30)
@@ -485,35 +497,57 @@ function Merge-IntuneLapsDeviceData {
             continue
         }
 
-        $id = ConvertTo-DeviceId (Get-PropertyValue $metadata 'id')
+        $id = ConvertTo-DeviceId $metadata.PSObject.Properties['id']?.Value
         if ($id) {
             $lapsById[$id] = $metadata
         }
     }
 
     $entraByDeviceId = @{}
+    $deviceIdByObjectId = @{}
     foreach ($device in @($EntraDevices)) {
         if ($null -eq $device) {
             continue
         }
 
-        $deviceId = ConvertTo-DeviceId (Get-PropertyValue $device 'deviceId')
-        if ($deviceId) {
-            $entraByDeviceId[$deviceId] = $device
+        $deviceId = ConvertTo-DeviceId $device.PSObject.Properties['deviceId']?.Value
+        if (-not $deviceId) { continue }
+        # A directory link is unambiguous only when the object and device
+        # identifiers agree in both directions across all returned pages.
+        $objectId = ConvertTo-DeviceId $device.PSObject.Properties['id']?.Value
+        if ($objectId) {
+            if ($deviceIdByObjectId.ContainsKey($objectId) -and $deviceIdByObjectId[$objectId] -ne $deviceId) {
+                throw 'An Entra object has conflicting device associations.'
+            }
+            $deviceIdByObjectId[$objectId] = $deviceId
         }
+        if ($entraByDeviceId.ContainsKey($deviceId)) {
+            $previousObjectId = ConvertTo-DeviceId $entraByDeviceId[$deviceId].PSObject.Properties['id']?.Value
+            if ($previousObjectId -and -not $objectId) { continue }
+            if ($previousObjectId -and $previousObjectId -ne $objectId) {
+                throw 'An Entra device has conflicting directory objects.'
+            }
+        }
+        $entraByDeviceId[$deviceId] = $device
     }
 
     $bitLockerByDeviceId = @{}
+    $keyOwners = @{}
     foreach ($metadata in @($BitLockerMetadata)) {
         if ($null -eq $metadata) {
             continue
         }
 
-        $deviceId = ConvertTo-DeviceId (Get-PropertyValue $metadata 'deviceId')
-        if (-not $deviceId) {
+        # Ignore orphan records. Overlapping pages may repeat an ID, but two
+        # different valid owners of the same key make the snapshot ambiguous.
+        $deviceId = ConvertTo-DeviceId $metadata.PSObject.Properties['deviceId']?.Value
+        $keyId = ConvertTo-DeviceId $metadata.PSObject.Properties['id']?.Value
+        if (-not $deviceId -or -not $keyId) { continue }
+        if ($keyOwners.ContainsKey($keyId)) {
+            if ($keyOwners[$keyId] -ne $deviceId) { throw 'BitLocker metadata has conflicting device associations.' }
             continue
         }
-
+        $keyOwners[$keyId] = $deviceId
         if (-not $bitLockerByDeviceId.ContainsKey($deviceId)) {
             $bitLockerByDeviceId[$deviceId] = [System.Collections.Generic.List[object]]::new()
         }
@@ -528,7 +562,7 @@ function Merge-IntuneLapsDeviceData {
     $usedDeviceIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
     foreach ($device in $CurrentManagedDevices.Values) {
-        $entraId = ConvertTo-DeviceId (Get-PropertyValue $device 'azureADDeviceId')
+        $entraId = ConvertTo-DeviceId $device.PSObject.Properties['azureADDeviceId']?.Value
         $metadata = $null
         $bitLocker = @()
         $entraDevice = $null
@@ -539,7 +573,7 @@ function Merge-IntuneLapsDeviceData {
             $null = $usedDeviceIds.Add($entraId)
         }
 
-        $rows.Add((New-LapsDeviceRow -ManagedDevice $device -LapsMetadata $metadata -BitLockerMetadata $bitLocker -EntraDevice $entraDevice -PrimaryUsersByManagedDeviceId $PrimaryUsersByManagedDeviceId))
+        $rows.Add((New-LapsDeviceRow -EntraDeviceId $entraId -ManagedDevice $device -LapsMetadata $metadata -BitLockerMetadata $bitLocker -EntraDevice $entraDevice -PrimaryUsersByManagedDeviceId $PrimaryUsersByManagedDeviceId))
     }
 
     # Include Windows devices present only in Entra, plus recovery records whose
@@ -557,7 +591,7 @@ function Merge-IntuneLapsDeviceData {
     foreach ($id in $remainingIds) {
         if (-not $usedDeviceIds.Contains($id)) {
             $rows.Add((New-LapsDeviceRow `
-                -ManagedDevice $null `
+                -EntraDeviceId $id -ManagedDevice $null `
                 -LapsMetadata $lapsById[$id] `
                 -BitLockerMetadata @($bitLockerByDeviceId[$id]) `
                 -EntraDevice $entraByDeviceId[$id]))
@@ -571,14 +605,37 @@ function Get-CurrentManagedDeviceMap {
     param([AllowNull()][object[]]$ManagedDevices)
 
     $current = @{}
+    $entraByManagedId = @{}
     foreach ($device in $ManagedDevices) {
         if ((Get-PropertyValue $device 'operatingSystem') -ne 'Windows') { continue }
-        $entraId = ConvertTo-DeviceId (Get-PropertyValue $device 'azureADDeviceId')
-        $key = if ($entraId) { "entra:$entraId" } else { 'intune:' + (Get-PropertyValue $device 'id') }
+        $entraId = ConvertTo-DeviceId $device.PSObject.Properties['azureADDeviceId']?.Value
+        $managedId = ConvertTo-DeviceId $device.PSObject.Properties['id']?.Value
+        # Re-enrollment may create multiple Intune IDs for a single computer.
+        # The reverse would give different computers the same user and portal link.
+        if ($managedId -and $entraId) {
+            if ($entraByManagedId.ContainsKey($managedId) -and $entraByManagedId[$managedId] -ne $entraId) {
+                throw 'An Intune managed-device ID has conflicting Entra device associations.'
+            }
+            $entraByManagedId[$managedId] = $entraId
+            # A page boundary can straddle registration. Prefer the linked
+            # record over a pending copy of that same enrollment in either order.
+            $current.Remove("intune:$managedId")
+        }
+        elseif ($managedId -and $entraByManagedId.ContainsKey($managedId)) { continue }
+        $key = if ($entraId) { "entra:$entraId" } else { 'intune:' + ($managedId ?? $device.id) }
         if ($current.ContainsKey($key)) {
-            $previousSync = ConvertTo-LapsDateTimeOffset (Get-PropertyValue $current[$key] 'lastSyncDateTime')
-            $candidateSync = ConvertTo-LapsDateTimeOffset (Get-PropertyValue $device 'lastSyncDateTime')
-            if ($null -eq $candidateSync -or ($null -ne $previousSync -and $candidateSync -le $previousSync)) { continue }
+            # Prefer the latest sync, then the latest enrollment. A stable ID
+            # tie-break prevents page order from changing which user is shown.
+            $previous = $current[$key]
+            $comparison = 0
+            foreach ($field in @('lastSyncDateTime','enrolledDateTime')) {
+                $candidateDate = (ConvertTo-LapsDateTimeOffset (Get-PropertyValue $device $field)) ?? [DateTimeOffset]::MinValue
+                $previousDate = (ConvertTo-LapsDateTimeOffset (Get-PropertyValue $previous $field)) ?? [DateTimeOffset]::MinValue
+                $comparison = [DateTimeOffset]::Compare($candidateDate, $previousDate)
+                if ($comparison -ne 0) { break }
+            }
+            if ($comparison -lt 0 -or ($comparison -eq 0 -and
+                [string]::Compare([string]$device.id, [string]$previous.id, [StringComparison]::OrdinalIgnoreCase) -ge 0)) { continue }
         }
         $current[$key] = $device
     }
@@ -598,7 +655,7 @@ function Get-IntunePrimaryUserMap {
         $canonicalId = ConvertTo-DeviceId $id
         if (-not $canonicalId) { throw 'Intune returned an invalid managed-device ID.' }
         if ($usersById.ContainsKey($id)) { continue }
-        $usersById[$id] = [System.Collections.Generic.List[object]]::new()
+        $usersById[$id] = [System.Collections.Specialized.OrderedDictionary]::new()
         $path = '/deviceManagement/managedDevices/' + $canonicalId + '/users'
         $url = $path + '?$select=id,displayName,userPrincipalName'
         $null = $visited.Add($url)
@@ -617,26 +674,65 @@ function Get-IntunePrimaryUserMap {
         # POST is only the Graph batch envelope. Every enclosed request is a read.
         $body = @{ requests=@($requests.ToArray()) } | ConvertTo-Json -Depth 6 -Compress
         $batch = Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/$batch' -Body $body -ContentType 'application/json' -OutputType PSObject -ErrorAction Stop
-        $responses = @(Get-PropertyValue $batch 'responses')
-        if ($responses.Count -ne $requests.Count) { throw 'Incomplete Intune primary-user batch response.' }
+        # Preserve the JSON shapes. Pipeline output would silently unwrap a
+        # one-item array and coerce malformed IDs, statuses or bodies.
+        if ($null -eq $batch -or $null -eq $batch.PSObject.Properties['responses'] -or $batch.responses -isnot [array]) {
+            throw 'Invalid Intune primary-user batch response.'
+        }
+        $responses = $batch.responses
+        $invalidBatch = $responses.Count -ne $requests.Count
         $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $failurePriority = -1
+        $failureStatus = $null
         foreach ($response in $responses) {
-            $responseId = [string](Get-PropertyValue $response 'id')
-            if (-not $byRequestId.ContainsKey($responseId) -or -not $seen.Add($responseId)) {
-                throw 'Invalid Intune primary-user response correlation.'
+            if ($null -eq $response -or $null -eq $response.PSObject.Properties['id'] -or
+                $response.id -isnot [string] -or -not $byRequestId.ContainsKey($response.id) -or
+                $null -eq $response.PSObject.Properties['status'] -or
+                ($response.status -isnot [int] -and $response.status -isnot [long]) -or
+                $response.status -lt 100 -or $response.status -gt 599) {
+                $invalidBatch = $true
+                continue
             }
-            $item = $byRequestId[$responseId]
-            $status = [int](Get-PropertyValue $response 'status')
-            if ($status -ne 200) {
-                # A batch HTTP 200 does not imply its individual requests succeeded.
-                # Keep the previous inventory; never turn a failed read into Unassigned.
-                $failure = [InvalidOperationException]::new('Intune primary-user lookup failed. Retry the inventory refresh.')
-                $failure | Add-Member -NotePropertyName ResponseStatusCode -NotePropertyValue $status
-                $failure | Add-Member -NotePropertyName ErrorCode -NotePropertyValue 'PrimaryUserLookupFailed'
-                throw $failure
+            if (-not $seen.Add($response.id)) { $invalidBatch = $true }
+            if ($response.status -eq 200) { continue }
+
+            # Results may be out of order. Do not let an earlier missing user,
+            # throttle or malformed body hide loss of sign-in or connectivity.
+            $priority = switch (Get-GraphFailureCategory -StatusCode $response.status) {
+                'Authentication' { 4 }
+                'Connectivity' { 3 }
+                'Timeout' { 2 }
+                'Service' { 1 }
+                default { 0 }
             }
-            $page = Read-GraphCollectionPage -Response (Get-PropertyValue $response 'body') -CollectionPath ('/v1.0' + $item.Path)
-            $usersById[$item.DeviceId].AddRange([object[]]$page.Items)
+            if ($priority -gt $failurePriority) {
+                $failurePriority = $priority
+                $failureStatus = $response.status
+            }
+        }
+        if ($null -ne $failureStatus) {
+            $failure = [InvalidOperationException]::new('Intune primary-user lookup failed. Retry the inventory refresh.')
+            $failure | Add-Member -NotePropertyName ResponseStatusCode -NotePropertyValue $failureStatus
+            $failure | Add-Member -NotePropertyName ErrorCode -NotePropertyValue 'PrimaryUserLookupFailed'
+            throw $failure
+        }
+        if ($invalidBatch) { throw 'Incomplete or invalid Intune primary-user batch response.' }
+
+        foreach ($response in $responses) {
+            $item = $byRequestId[$response.id]
+            $page = Read-GraphCollectionPage -Response $response.body -CollectionPath ('/v1.0' + $item.Path)
+            $assignments = $usersById[$item.DeviceId]
+            foreach ($user in $page.Items) {
+                foreach ($field in @('displayName','userPrincipalName')) {
+                    $property = $user.PSObject.Properties[$field]
+                    if ($null -ne $property -and $null -ne $property.Value -and $property.Value -isnot [string]) {
+                        throw 'Invalid Intune primary-user details.'
+                    }
+                }
+                # Overlapping pages must not duplicate the same assignment.
+                $userId = [guid]$user.id
+                if (-not $assignments.Contains($userId)) { $assignments.Add($userId, $user) }
+            }
             if ($page.NextLink) {
                 $nextUrl = $item.Path
                 $queryStart = $page.NextLink.IndexOf('?')
@@ -649,7 +745,7 @@ function Get-IntunePrimaryUserMap {
         }
     }
     $result = @{}
-    foreach ($id in $usersById.Keys) { $result[$id] = $usersById[$id].ToArray() }
+    foreach ($id in $usersById.Keys) { $result[$id] = @($usersById[$id].Values) }
     return $result
 }
 

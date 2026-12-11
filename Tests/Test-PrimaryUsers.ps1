@@ -12,6 +12,38 @@
     Assert-Equal -Actual $row.PrimaryUser -Expected 'assigned@contoso.com; Assigned user (details unavailable)' -Name 'Multiple and partially disclosed assignments are not mislabeled Unassigned'
     $row=Merge-IntuneLapsDeviceData -ManagedDevices @($device)
     Assert-True -Condition ($row.PrimaryUser -eq 'Unavailable' -and $row.UserPrincipalName -eq '') -Name 'An unknown assignment is distinct from an explicitly empty assignment'
+    $map[$device.id] = $null
+    $row = Merge-IntuneLapsDeviceData -ManagedDevices @($device) -PrimaryUsersByManagedDeviceId $map
+    Assert-Equal -Actual $row.PrimaryUser -Expected 'Unavailable' -Name 'A null assignment result never counts as a successful empty list'
+
+    $old = [pscustomobject]@{
+        id='11111111-1111-4111-8111-111111111111'; azureADDeviceId=$device.azureADDeviceId
+        deviceName='DEMO-DEVICE-OLD'; operatingSystem='Windows'
+        enrolledDateTime='2026-11-01T12:00:00Z'; lastSyncDateTime=$null
+    }
+    $new = [pscustomobject]@{
+        id='33333333-3333-4333-8333-333333333333'; azureADDeviceId=$device.azureADDeviceId
+        deviceName='DEMO-DEVICE-NEW'; operatingSystem='Windows'
+        enrolledDateTime='2026-11-03T12:00:00Z'; lastSyncDateTime=$null
+    }
+    $map[$new.id] = @([pscustomobject]@{displayName='New User'; userPrincipalName='new@contoso.com'})
+    foreach ($sync in @($null, '2026-11-05T12:00:00Z')) {
+        $old.lastSyncDateTime = $new.lastSyncDateTime = $sync
+        foreach ($devices in @(@($old,$new), @($new,$old))) {
+            $rows = @(Merge-IntuneLapsDeviceData -ManagedDevices $devices -PrimaryUsersByManagedDeviceId $map)
+            Assert-True -Condition ($rows.Count -eq 1 -and $rows[0].IntuneDeviceId -eq $new.id -and
+                $rows[0].PrimaryUser -eq 'New User' -and $rows[0].SearchText.Contains('new@contoso.com')) -Name 'Tied or missing sync dates use the latest enrollment and its actual assignment in either page order'
+        }
+    }
+    $new.enrolledDateTime = $old.enrolledDateTime
+    $forward = Get-CurrentManagedDeviceMap @($old, $new)
+    $reverse = Get-CurrentManagedDeviceMap @($new, $old)
+    Assert-True -Condition (@($forward.Values)[0].id -eq @($reverse.Values)[0].id) -Name 'Completely tied enrollments have a stable identity across page reorderings'
+    $old.azureADDeviceId = [guid]::Empty
+    $new.azureADDeviceId = $null
+    $new.id = ([guid]$old.id).ToString('B')
+    $pending = Get-CurrentManagedDeviceMap @($old, $new)
+    Assert-Equal -Actual $pending.Count -Expected 1 -Name 'A pending enrollment with equivalent Intune IDs appears once without a usable Entra ID'
 }
 
 # Import the actual helper into this isolated test scope so Graph can be mocked
@@ -40,8 +72,14 @@
                 BlankContinuation {$page | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue ' '}
                 ArrayContinuation {$page | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue @()}
                 BadUser {$page.value=@([pscustomobject]@{displayName='Not identifiable'})}
+                InvalidName {$page.value[0].displayName=[pscustomobject]@{name='Example'}}
+                ArrayUpn {$page.value[0].userPrincipalName=@('assigned@contoso.com')}
                 Pagination {
                     if($request.url -notmatch 'skiptoken') { $page | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue ('https://graph.microsoft.com/v1.0/deviceManagement/managedDevices/'+$deviceId+'/users?$skiptoken=page2') }
+                    else {
+                        # Page two repeats its boundary record and adds one distinct user.
+                        $page.value += [pscustomobject]@{id='44444444-4444-4444-8444-444444444444';displayName='Demo User';userPrincipalName='demo@contoso.com'}
+                    }
                 }
                 UnsafePage {$page | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue $script:PrimaryFixtureNextLink}
                 Cycle {$page | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue ('https://graph.microsoft.com/v1.0'+$request.url)}
@@ -52,6 +90,11 @@
         if($script:PrimaryFixtureMode -eq 'MissingResponse') {$responses=@()}
         if($script:PrimaryFixtureMode -eq 'DuplicateResponse') {$responses[1].id=$responses[0].id}
         if($script:PrimaryFixtureMode -eq 'UnknownResponse') {$responses[0].id='unknown'}
+        if($script:PrimaryFixtureMode -eq 'ScalarResponse') {return [pscustomobject]@{responses=$responses[0]}}
+        if($script:PrimaryFixtureMode -eq 'ArrayId') {$responses[0].id=@($responses[0].id)}
+        if($script:PrimaryFixtureMode -eq 'ArrayBody') {$responses[0].body=@($responses[0].body)}
+        if($script:PrimaryFixtureMode -eq 'ArrayStatus') {$responses[0].status=@(200)}
+        if($script:PrimaryFixtureMode -eq 'FractionalStatus') {$responses[0].status=200.2}
         [array]::Reverse($responses)
         return [pscustomobject]@{responses=$responses}
     }
@@ -63,7 +106,7 @@
     Assert-True -Condition ($map.ContainsKey($devices[0].id) -and $map[$devices[0].id].Count -eq 0) -Name 'Successful empty user collection is preserved as a known empty assignment'
     $script:PrimaryFixtureMode='Pagination';$script:PrimaryFixtureCalls=0
     $map=Get-IntunePrimaryUserMap -ManagedDevices @($devices[0])
-    Assert-True -Condition ($map[$devices[0].id].Count -eq 2 -and $script:PrimaryFixtureCalls -eq 2) -Name 'Primary-user pagination is completed before publishing assignments'
+    Assert-True -Condition ($map[$devices[0].id].Count -eq 2 -and $map[$devices[0].id][1].displayName -eq 'Demo User' -and $script:PrimaryFixtureCalls -eq 2) -Name 'Overlapping primary-user pages retain distinct assignments once each'
     $alternate = [pscustomobject]@{ id=([guid]$devices[0].id).ToString('B'); operatingSystem='Windows' }
     $map = Get-IntunePrimaryUserMap -ManagedDevices @($alternate)
     Assert-True -Condition ($map[$alternate.id].Count -eq 2 -and $script:PrimaryFixtureReadOnly) -Name 'Primary-user requests use canonical GUIDs while results retain the input record ID'
@@ -71,6 +114,11 @@
         $script:PrimaryFixtureMode=$mode; $rejected=$false
         try {$null=Get-IntunePrimaryUserMap -ManagedDevices @($devices[0],$devices[1])} catch {$rejected=$true}
         Assert-True -Condition $rejected -Name "Invalid primary-user response is rejected instead of becoming Unassigned: $mode"
+    }
+    foreach($mode in @('ScalarResponse','ArrayId','ArrayStatus','FractionalStatus','ArrayBody','InvalidName','ArrayUpn')) {
+        $script:PrimaryFixtureMode=$mode; $rejected=$false
+        try {$null=Get-IntunePrimaryUserMap -ManagedDevices @($devices[0])} catch {$rejected=$true}
+        Assert-True -Condition $rejected -Name "Malformed one-device batch cannot be coerced into a valid assignment ($mode)"
     }
     foreach($status in @(401,403,404,429,503)) {
         $script:PrimaryFixtureMode='Status';$script:PrimaryFixtureStatus=$status;$caughtStatus=0

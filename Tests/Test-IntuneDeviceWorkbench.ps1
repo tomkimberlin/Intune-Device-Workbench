@@ -158,7 +158,11 @@ $primaryUserFixture = @{
     new=@([pscustomobject]@{displayName='Current User';userPrincipalName='current@contoso.com'})
     different=@([pscustomobject]@{displayName='No Laps';userPrincipalName='nolaps@contoso.com'})
 }
-$rows = @(Merge-IntuneLapsDeviceData -ManagedDevices $managed -LapsMetadata $laps -PrimaryUsersByManagedDeviceId $primaryUserFixture)
+$entraDevices = @(
+    [pscustomobject]@{ id='dddddddd-1111-4111-8111-111111111111'; deviceId='11111111-1111-1111-1111-111111111111'; displayName='DEMO-DEVICE-PRIMARY'; operatingSystem='Windows'; operatingSystemVersion='10.0.26100'; trustType='AzureAd'; approximateLastSignInDateTime=$now.AddMinutes(-20) },
+    [pscustomobject]@{ id='eeeeeeee-4444-4444-8444-444444444444'; deviceId='44444444-4444-4444-4444-444444444444'; displayName='DEMO-DEVICE-COLLISION'; operatingSystem='Windows'; operatingSystemVersion='10.0.26100'; trustType='ServerAd'; approximateLastSignInDateTime=$now.AddHours(-4) }
+)
+$rows = @(Merge-IntuneLapsDeviceData -ManagedDevices $managed -LapsMetadata $laps -EntraDevices $entraDevices -PrimaryUsersByManagedDeviceId $primaryUserFixture)
 Assert-Equal -Actual $rows.Count -Expected 3 -Name 'Windows inventory is deduplicated and Entra-only LAPS device is included'
 Assert-Equal -Actual @($rows | Where-Object DeviceName -eq 'DEMO-DEVICE-PRIMARY').Count -Expected 1 -Name 'Duplicate Intune records collapse to one row'
 Assert-Equal -Actual ($rows | Where-Object DeviceName -eq 'DEMO-DEVICE-PRIMARY').PrimaryUser -Expected 'Current User' -Name 'Newest Intune record wins deduplication'
@@ -193,10 +197,6 @@ $bitLockerMetadata = @(
     [pscustomobject]@{ id='aaaaaaaa-1111-4111-8111-111111111111'; deviceId='11111111-1111-1111-1111-111111111111'; createdDateTime=$now.AddDays(-8); volumeType='operatingSystemVolume' },
     [pscustomobject]@{ id='bbbbbbbb-1111-4111-8111-111111111111'; deviceId='11111111-1111-1111-1111-111111111111'; createdDateTime=$now.AddDays(-2); volumeType='fixedDataVolume' },
     [pscustomobject]@{ id='cccccccc-4444-4444-8444-444444444444'; deviceId='44444444-4444-4444-4444-444444444444'; createdDateTime=$now.AddDays(-3); volumeType='operatingSystemVolume' }
-)
-$entraDevices = @(
-    [pscustomobject]@{ id='dddddddd-1111-4111-8111-111111111111'; deviceId='11111111-1111-1111-1111-111111111111'; displayName='DEMO-DEVICE-PRIMARY'; operatingSystem='Windows'; operatingSystemVersion='10.0.26100'; trustType='AzureAd'; approximateLastSignInDateTime=$now.AddMinutes(-20) },
-    [pscustomobject]@{ id='eeeeeeee-4444-4444-8444-444444444444'; deviceId='44444444-4444-4444-4444-444444444444'; displayName='DEMO-DEVICE-COLLISION'; operatingSystem='Windows'; operatingSystemVersion='10.0.26100'; trustType='ServerAd'; approximateLastSignInDateTime=$now.AddHours(-4) }
 )
 $recoveryRows = @(Merge-IntuneLapsDeviceData -ManagedDevices $managed -LapsMetadata $laps -BitLockerMetadata $bitLockerMetadata -EntraDevices $entraDevices)
 $primaryDeviceRow = $recoveryRows | Where-Object EntraDeviceId -eq '11111111-1111-1111-1111-111111111111'
@@ -356,7 +356,14 @@ Assert-True -Condition (-not $windowMarkup.Contains('ManagementFilterButton') -a
 Assert-True -Condition ($windowMarkup.Contains('x:Name="DeviceTableOutline"') -and $windowMarkup.Contains('x:Name="DeviceCellFrame"') -and $windowMarkup.Contains('GridLinesVisibility="None"') -and $windowMarkup.Contains('BorderBrush="#D8E1EC"') -and $windowMarkup.Contains('BorderThickness="0,0,1,0"')) -Name 'Every device cell owns a deterministic right separator independent of DataGrid focus state'
 Assert-True -Condition ($windowMarkup.Contains('x:Name="DeviceTableSurface"') -and $mainSource.Contains('$DeviceTableSurface.Add_SizeChanged') -and $mainSource.Contains('[System.Windows.Media.RectangleGeometry]::new($bounds, 10, 10)')) -Name 'Device table content is clipped to the same radius as its rounded outline'
 Assert-True -Condition ($windowMarkup.Contains('<Style TargetType="DataGridCell">') -and $windowMarkup.Contains('<Setter Property="BorderThickness" Value="0"/>') -and $windowMarkup.Contains('<Setter Property="FocusVisualStyle" Value="{x:Null}"/>')) -Name 'Full-row selection does not draw a misleading per-cell focus outline'
-Assert-True -Condition ($mainSource.Contains('$window.ShowInTaskbar = $false') -and $mainSource.Contains('$window.ShowActivated = $false') -and $mainSource.Contains('[System.Windows.SystemParameters]::VirtualScreenLeft - $window.Width - 100')) -Name 'Rendered visual previews stay off-screen and out of the taskbar'
+$previewBranch = $mainAst.Find({ param($node)
+    $node -is [Management.Automation.Language.IfStatementAst] -and
+    $node.Clauses[0].Item1.Extent.Text -eq '$isPreview' -and
+    $node.Extent.Text.Contains('Save-WindowPreview -Path')
+}, $true)
+Assert-True -Condition ($null -ne $previewBranch -and $previewBranch.Clauses[0].Item2.Statements[-1] -is [Management.Automation.Language.ReturnStatementAst] -and
+    $previewBranch.Extent.EndOffset -lt $mainSource.IndexOf('$window.ShowDialog()') -and
+    $previewBranch.Extent.Text -notmatch '\.(Show|Focus|EnsureHandle)\(') -Name 'Demo rendering returns before interactive startup without showing or focusing a window'
 Assert-True -Condition ($windowMarkup.Contains('x:Key="DeviceListScrollThumbBrush"') -and $windowMarkup.Contains('x:Name="DeviceListVerticalThumb"') -and $windowMarkup.Contains('x:Name="DeviceListHorizontalThumb"') -and $windowMarkup.Contains('ScrollBar.PageLeftCommand') -and $windowMarkup.Contains('ScrollBar.PageRightCommand')) -Name 'Device list uses inset arrow-free scrollbars in both orientations'
 Assert-True -Condition ($mainSource.Contains('$DeviceGrid.Add_PreviewMouseWheel') -and $mainSource.Contains('$DeviceGrid.RowHeight * 0.75') -and $mainSource.Contains('ScrollToVerticalOffset($targetOffset)') -and $windowMarkup.Contains('VirtualizingPanel.ScrollUnit="Pixel"')) -Name 'Device wheel input uses a bounded sub-row pixel increment while retaining virtualization'
 Assert-True -Condition ($windowMarkup.Contains('x:Key="RecoveryKeyPicker"') -and $windowMarkup.Contains('x:Key="RecoveryKeyPickerItem"') -and $windowMarkup.Contains('x:Name="RecoveryKeyDropDownSurface"') -and $windowMarkup.Contains('x:Name="RecoveryKeyPickerChevron"') -and $windowMarkup.Contains('x:Name="RecoveryKeyScrollThumb"') -and $windowMarkup.Contains('Style="{StaticResource RecoveryKeyPicker}"') -and -not $windowMarkup.Contains('DisplayMemberPath="SelectorDisplay"')) -Name 'BitLocker recovery selector uses the dedicated modern picker instead of native Windows chrome'
@@ -509,11 +516,18 @@ if ($visualPreviewExitCode -eq 0 -and (Test-Path -LiteralPath $visualPreviewTest
         $visualPreview.Dispose()
     }
 }
-Assert-True -Condition $separatorPixelsAreStable -Name 'Focused recovery cell preserves every selected-row column separator in the rendered preview'
+Assert-True -Condition $separatorPixelsAreStable -Name 'Current recovery cell preserves every selected-row column separator in the rendered preview'
 Assert-True -Condition $tableCornerIsClean -Name 'Rounded device table does not expose rectangular child backgrounds at its corners'
-$authVisualPreviewOutput = & $powerShellExecutable -NoLogo -NoProfile -NonInteractive -STA -File $mainScriptPath -DemoMode -RenderPreviewPath $authVisualPreviewTestPath -RenderPreviewState MicrosoftVerification 2>&1
+$compatibilityScript = Join-Path $appRoot 'M365Workbench.ps1'
+$authVisualPreviewOutput = & $powerShellExecutable -NoLogo -NoProfile -NonInteractive -STA -File $compatibilityScript -DemoMode -RenderPreviewPath $authVisualPreviewTestPath -RenderPreviewState MicrosoftVerification -TextScalePercent 150 2>&1
 $authVisualPreviewExitCode = $LASTEXITCODE
-Assert-True -Condition ($authVisualPreviewExitCode -eq 0 -and (Test-Path -LiteralPath $authVisualPreviewTestPath -PathType Leaf)) -Name 'Microsoft verification overlay renders in the offline visual suite'
+Assert-True -Condition ($authVisualPreviewExitCode -eq 0 -and (Test-Path -LiteralPath $authVisualPreviewTestPath -PathType Leaf)) -Name 'The compatibility entry point renders the Microsoft verification preview with 150% text'
+# An output directory cannot be opened as a PNG. Preview failures must never
+# leave unattended test runs waiting for an interactive error dialog.
+$previewFailure = & $powerShellExecutable -NoLogo -NoProfile -NonInteractive -STA -File $mainScriptPath -DemoMode -RenderPreviewPath $testRoot 2>&1
+Assert-True -Condition ($LASTEXITCODE -eq 1 -and "$previewFailure" -match 'Demo preview failed' -and -not "$previewFailure".Contains($testRoot)) -Name 'Failed preview returns a sanitized nonzero exit with no interactive prompt'
+$missingPath = & $powerShellExecutable -NoLogo -NoProfile -NonInteractive -STA -File $mainScriptPath -DemoMode -RenderPreviewState InventoryRefreshing 2>&1
+Assert-True -Condition ($LASTEXITCODE -ne 0 -and "$missingPath" -match 'Preview rendering requires an output path') -Name 'A preview state without a path cannot open the interactive workspace'
 $markup = [xml]$windowMarkup
 Assert-Equal -Actual $markup.DocumentElement.LocalName -Expected 'Window' -Name 'The application layout is a standalone WPF window'
 Assert-True -Condition ($markup.DocumentElement.Title.StartsWith('Intune Device Workbench') -and $mainSource.Contains('WorkbenchWindow.xaml')) -Name 'Workbench loads the named window layout used by the visual tests'
@@ -560,3 +574,6 @@ Write-Host "$($script:Passed) passed; $($script:Failed) failed"
 if ($script:Failed -gt 0) {
     exit 1
 }
+# Actions propagates the last native exit code, including the expected
+# failure from the invalid-preview checks. Report the suite result instead.
+exit 0

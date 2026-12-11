@@ -36,6 +36,7 @@ try {
     $bitLockerMetadata = @(Invoke-PagedGraphGet -Uri $bitLockerUri)
     $stage = 'Entra device inventory'
     $entraDevices = @(Invoke-PagedGraphGet -Uri $entraUri)
+    $stage = 'inventory matching'
     $rows = @(Merge-IntuneLapsDeviceData -CurrentManagedDevices $currentManagedDevices -LapsMetadata $lapsMetadata -BitLockerMetadata $bitLockerMetadata -EntraDevices $entraDevices -PrimaryUsersByManagedDeviceId $primaryUsers)
 
     [pscustomobject]@{

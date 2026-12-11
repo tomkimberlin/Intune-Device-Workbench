@@ -4,7 +4,9 @@ param(
     [switch]$NoAutoConnect,
     [string]$RenderPreviewPath,
     [ValidateSet('Workspace', 'MicrosoftVerification', 'LapsClipboard', 'BitLockerClipboard', 'InventoryRefreshing')]
-    [string]$RenderPreviewState = 'Workspace'
+    [string]$RenderPreviewState = 'Workspace',
+    [ValidateRange(100, 200)]
+    [int]$TextScalePercent = 100
 )
 
 Set-StrictMode -Version Latest
@@ -19,6 +21,11 @@ function Get-SensitiveClockNow {
 
 if (-not [string]::IsNullOrWhiteSpace($RenderPreviewPath) -and -not $DemoMode) {
     throw 'Preview rendering requires -DemoMode. Live tenant data must not be rendered to disk.'
+}
+
+$isPreview = $PSBoundParameters.ContainsKey('RenderPreviewPath') -or $PSBoundParameters.ContainsKey('RenderPreviewState')
+if ($isPreview -and [string]::IsNullOrWhiteSpace($RenderPreviewPath)) {
+    throw 'Preview rendering requires an output path.'
 }
 
 $script:AppStarted = $false
@@ -108,6 +115,7 @@ if ($null -eq ('M365Workbench.Security.WindowsSessionNotifications' -as [type]))
 }
 
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {
+    if ($isPreview) { throw 'Preview rendering requires STA mode.' }
     [System.Windows.MessageBox]::Show(
         'Start Intune Device Workbench from its desktop shortcut or Launch-IntuneDeviceWorkbench.cmd so PowerShell uses STA mode.',
         'Intune Device Workbench',
@@ -117,25 +125,59 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.Apartme
     exit 1
 }
 
+function New-WorkbenchWindow {
+    param(
+        [Parameter(Mandatory)][string]$Markup,
+        [ValidateRange(100, 200)][int]$TextScalePercent = 100
+    )
+
+    if ($TextScalePercent -eq 100) { return [Windows.Markup.XamlReader]::Parse($Markup) }
+
+    # Apply sizes before WPF seals styles and generates virtualized rows.
+    # Keep layout dimensions independent of font size and Windows display DPI.
+    $factor = $TextScalePercent / 100.0
+    $document = [xml]::new()
+    $document.PreserveWhitespace = $true
+    $document.XmlResolver = $null
+    $document.LoadXml($Markup)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    foreach ($attribute in $document.SelectNodes('//@FontSize | //@LineHeight | //*[local-name()="Setter" and @Property="FontSize"]/@Value')) {
+        $size = [double]::Parse($attribute.Value, $culture)
+        $attribute.Value = ($size * $factor).ToString($culture)
+    }
+    $view = [Windows.Markup.XamlReader]::Parse($document.OuterXml)
+    if (-not $document.DocumentElement.HasAttribute('FontSize')) { $view.FontSize *= $factor }
+    # Column sizing is independent of text size. Preserve space for complete
+    # status badges and dates, using the grid's horizontal scroll when needed.
+    foreach ($column in $view.FindName('DeviceGrid').Columns) {
+        if ($column.Width.IsAbsolute) {
+            $column.Width = [Windows.Controls.DataGridLength]::new([Math]::Ceiling($column.Width.Value * $factor))
+        }
+        $column.MinWidth = [Math]::Ceiling($column.MinWidth * $factor)
+    }
+    return $view
+}
+
+if (-not $PSBoundParameters.ContainsKey('TextScalePercent') -and $settings.ContainsKey('TextScalePercent')) {
+    $TextScalePercent = $settings.TextScalePercent
+}
 $windowMarkupPath = Join-Path $appRoot 'assets\WorkbenchWindow.xaml'
-$window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText($windowMarkupPath))
+$window = New-WorkbenchWindow -Markup ([IO.File]::ReadAllText($windowMarkupPath)) -TextScalePercent $TextScalePercent
 if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
     $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($iconPath, [UriKind]::Absolute))
 }
-if (-not [string]::IsNullOrWhiteSpace($RenderPreviewPath)) {
-    # A synthetic off-screen preview should not shrink to the CI desktop work area.
-    $window.MinWidth = 1280
-    $window.MinHeight = 1000
-    $window.Width = 1280
-    $window.Height = 1000
-    $window.ShowInTaskbar = $false
-    $window.ShowActivated = $false
-    $window.WindowStartupLocation = 'Manual'
-    $window.Left = [System.Windows.SystemParameters]::VirtualScreenLeft - $window.Width - 100
-    $window.Top = [System.Windows.SystemParameters]::VirtualScreenTop - $window.Height - 100
+function Set-InitialWindowSize {
+    param([Windows.Window]$Window, [Windows.Rect]$WorkArea)
+    # WPF reports the available work area and window sizes in the same units.
+    $Window.Width = [Math]::Max($Window.MinWidth, [Math]::Min($Window.Width, $WorkArea.Width))
+    $Window.Height = [Math]::Max($Window.MinHeight, [Math]::Min($Window.Height, $WorkArea.Height))
 }
-$windowHandle = [System.Windows.Interop.WindowInteropHelper]::new($window).EnsureHandle()
-[M365Workbench.WindowsShellIdentity]::SetWindowAppId($windowHandle, $appUserModelId)
+
+if (-not $isPreview) {
+    Set-InitialWindowSize $window ([Windows.SystemParameters]::WorkArea)
+    $windowHandle = [System.Windows.Interop.WindowInteropHelper]::new($window).EnsureHandle()
+    [M365Workbench.WindowsShellIdentity]::SetWindowAppId($windowHandle, $appUserModelId)
+}
 
 $controlNames = @(
     'AuthDot', 'AuthStatusText', 'SignInButton', 'SearchBox', 'SearchHint', 'ClearSearchButton',
@@ -143,7 +185,7 @@ $controlNames = @(
     'EmptyStateTitle', 'EmptyStateDescription',
     'LoadingOverlay', 'LoadingText', 'NoSelectionPanel', 'DetailPanel', 'DetailDeviceName',
     'HeaderComplianceBadge', 'HeaderComplianceText', 'CopyDeviceDetailsButton',
-    'DetailPrimaryUser', 'DetailUserPrincipalName', 'OpenIntuneButton', 'OpenEntraButton', 'EntraOnlyNotice',
+    'DetailPrimaryUser', 'DetailUserPrincipalName', 'OpenIntuneButton', 'OpenEntraButton', 'EntraOnlyNotice', 'UnmanagedHeading', 'UnmanagedDescription',
     'LapsTabButton', 'BitLockerTabButton', 'LapsRecoveryPanel',
     'BitLockerRecoveryPanel', 'AccountNameText', 'PasswordText',
     'PasswordStatusDot', 'PasswordCountdownText', 'CopyPasswordButton', 'CopyPasswordButtonText',
@@ -252,6 +294,7 @@ function Set-AuthenticationDisplay {
     )
 
     $script:IsSignedIn = $SignedIn
+    if (-not $SignedIn -and ($null -ne $script:CurrentCredential -or $null -ne $script:CurrentBitLockerKey)) { Clear-SecretDisplay }
     $AuthStatusText.Text = $Text
     $AuthDot.Fill = if ($SignedIn) { '#22A06B' } else { '#94A3B8' }
     $SignInButton.Content = if ($SignedIn) { 'Reconnect' } else { 'Sign in' }
@@ -405,8 +448,21 @@ function Set-ProtectedClipboardText {
         [int]$ClearSeconds = $settings.ClipboardClearSeconds
     )
     $deadline = (Get-SensitiveClockNow).AddSeconds($ClearSeconds)
-    [M365Workbench.Security.SecureClipboard]::SetSensitiveText($Text, $windowHandle)
-    # A failed write must leave the previous item's cleanup obligation intact.
+    try {
+        [M365Workbench.Security.SecureClipboard]::SetSensitiveText($Text, $windowHandle)
+    }
+    catch {
+        # Preserve the deadline on contention. Drop the countdown only when
+        # EmptyClipboard already removed the previous item before the failure.
+        if ($null -ne $script:ClipboardKind -and -not [M365Workbench.Security.SecureClipboard]::HasPendingCleanup) {
+            $script:ClipboardClearAt = [DateTimeOffset]::MinValue
+            $script:ClipboardKind = $null
+            $script:ClipboardDeviceId = $null
+            $script:ClipboardRecoveryKeyId = $null
+            $null = Update-ClipboardStatusForSelection
+        }
+        throw
+    }
     $script:ClipboardClearAt = $deadline
     $script:ClipboardKind = $Kind
     $script:ClipboardDeviceId = $DeviceId
@@ -437,6 +493,7 @@ function Open-SelectedDevicePortal {
         [string]$Portal
     )
 
+    if ($DemoMode) { return }
     $selected = Get-SelectedDevice
     $uri = Get-DeviceAdminPortalUri -Portal $Portal -Device $selected
     if ($null -eq $uri) {
@@ -461,13 +518,15 @@ function Open-SelectedDevicePortal {
 }
 
 function Clear-AuthenticationClipboard {
+    param([switch]$NonBlocking)
+
     $script:LastDeviceCode = $null
     $script:SignInPageOpenedForCode = $null
     $DeviceCodeText.Text = ''
     $CopyCodeButton.IsEnabled = $false
     $OpenSignInButton.IsEnabled = $false
     try {
-        $null = [M365Workbench.Security.SecureClipboard]::ClearIfUnchanged()
+        $null = [M365Workbench.Security.SecureClipboard]::ClearIfUnchanged(-not $NonBlocking)
         $script:ClipboardClearAt = [DateTimeOffset]::MinValue
         $script:ClipboardDeviceId = $null
         $script:ClipboardKind = $null
@@ -607,7 +666,10 @@ function Cancel-PendingRecoveryAction {
     $script:PendingCredentialVerificationGeneration = $null
     $script:PendingBitLockerVerificationGeneration = $null
     if ($null -ne $script:LocalVerificationCancellation) { $script:LocalVerificationCancellation.Cancel() }
-    if ($null -ne $script:MicrosoftVerificationCancelEvent) { $null = $script:MicrosoftVerificationCancelEvent.Set() }
+    if ($null -ne $script:MicrosoftVerificationCancelEvent) {
+        $null = $script:MicrosoftVerificationCancelEvent.Set()
+        Clear-AuthenticationClipboard -NonBlocking
+    }
     if ($retrieving) {
         $operation = $script:CurrentOperation
         if (-not $operation.CancellationRequested -and $null -ne $operation.AsyncResult -and -not $operation.AsyncResult.IsCompleted) {
@@ -659,6 +721,9 @@ function Set-RecoveryActionFocus {
         [Parameter(Mandatory)][ValidateSet('LAPS', 'BitLocker')][string]$Kind,
         [Parameter(Mandatory)][ValidateSet('Copy', 'Reveal')][string]$Action
     )
+
+    # A late cancellation must not interrupt a new search.
+    if ($script:RecoveryRequestCanceled -and $SearchBox.IsKeyboardFocusWithin) { return }
 
     $target = if ($Kind -eq 'LAPS') {
         if ($Action -eq 'Copy') { $CopyPasswordButton } else { $RevealPasswordButton }
@@ -722,11 +787,24 @@ function Clear-SecretVerificationState {
     $script:SecretVerifiedUntil = [DateTimeOffset]::MinValue
     $script:RecentInteractiveAuthenticationUntil = [DateTimeOffset]::MinValue
     $script:SecretVerificationGeneration++
+    # A sign-in that outlives the Windows session cannot be resumed with its
+    # old device code. Request a stop, but discard even a buffered success.
+    $operation = $script:CurrentOperation
+    if ($null -ne $operation -and $operation.Name -eq 'Authenticate' -and -not $operation.CancellationRequested) {
+        $operation.CancellationRequested = $true
+        $script:AuthenticationVerificationGeneration = $null
+        $script:AuthenticationDeviceCodeObserved = $false
+        if ($null -ne $operation.AsyncResult -and -not $operation.AsyncResult.IsCompleted) {
+            try { $operation.StopAsyncResult = $script:GraphPowerShell.BeginStop($null, $null) }
+            catch { } # Leave the worker occupied until the dispatcher discards its result.
+        }
+    }
     if ($null -ne $script:LocalVerificationCancellation) {
         try { $script:LocalVerificationCancellation.Cancel() } catch { }
     }
     if ($null -ne $script:MicrosoftVerificationCancelEvent) {
-        try { $script:MicrosoftVerificationCancelEvent.Set() } catch { }
+        # HwndSourceHook must return a single IntPtr, never the Set() Boolean.
+        try { $null = $script:MicrosoftVerificationCancelEvent.Set() } catch { }
     }
 }
 
@@ -746,6 +824,7 @@ function Clear-PendingSecretRequest {
 
 function Stop-SecretVerification {
     Clear-SecretVerificationState
+    Clear-AuthenticationClipboard -NonBlocking
     $CancelVerificationButton.IsEnabled = $false
     Set-LiveStatusText -Control $AuthOverlayStatus -Message 'Canceling verification...'
 }
@@ -987,6 +1066,9 @@ function Request-SecretAction {
         return
     }
 
+    # Fresh verification may take longer than the remaining reveal window.
+    # Hide first while the normal Hide action is disabled.
+    Clear-SecretDisplay
     Start-LocalSecretVerification
 }
 
@@ -1037,6 +1119,7 @@ function Start-InventoryLoad {
 }
 
 function Set-InventoryLoadingState {
+    if ($null -ne $script:CurrentCredential -or $null -ne $script:CurrentBitLockerKey) { Clear-SecretDisplay }
     Set-AppStatus -Message 'Loading devices and recovery status...' -Busy
     Set-SecretActionBusy -Kind LAPS
     $RefreshButtonText.Text = 'Cancel'
@@ -1076,7 +1159,7 @@ function Update-BitLockerSelection {
     $selected = Get-SelectedDevice
     $selectedKey = $BitLockerKeySelector.SelectedItem
     if ($null -eq $selected -or $null -eq $selectedKey) {
-        $BitLockerVolumeText.Text = 'No recovery key backed up'
+        $BitLockerVolumeText.Text = if ($BitLockerKeySelector.Items.Count) { 'Select a recovery key' } else { 'No recovery key backed up' }
         $BitLockerKeyIdText.Text = ''
         $BitLockerKeyIdText.ToolTip = $null
         $BitLockerCreatedText.Text = [string][char]0x2014
@@ -1087,7 +1170,14 @@ function Update-BitLockerSelection {
 
     $BitLockerVolumeText.Text = [string]$selectedKey.VolumeDisplay
     $keyId = ([string]$selectedKey.Id).ToUpperInvariant()
-    $BitLockerKeyIdText.Text = 'ID ' + $keyId.Substring(0, [Math]::Min(8, $keyId.Length))
+    $shortId = $keyId.Substring(0, [Math]::Min(8, $keyId.Length))
+    foreach ($other in $BitLockerKeySelector.Items) {
+        if ($other.Id -ne $keyId -and $other.Id.StartsWith($shortId, [StringComparison]::OrdinalIgnoreCase)) {
+            $shortId = $keyId
+            break
+        }
+    }
+    $BitLockerKeyIdText.Text = 'ID ' + $shortId
     $BitLockerKeyIdText.ToolTip = 'Recovery key ID: ' + $keyId
     $BitLockerCreatedText.Text = [string]$selectedKey.CreatedDisplay
     $canRetrieve = [bool]$selected.BitLockerAvailable -and $script:IsSignedIn
@@ -1100,21 +1190,30 @@ function Update-BitLockerSelection {
 function Update-DetailPanel {
     Clear-SecretDisplay
     $selected = Get-SelectedDevice
+    $AccountNameText.Text = 'Account name not loaded'
+    $CopyAccountButton.IsEnabled = $false
     if ($null -eq $selected) {
         $NoSelectionPanel.Visibility = 'Visible'
         $DetailPanel.Visibility = 'Collapsed'
         $CopyDeviceDetailsButton.IsEnabled = $false
+        $CopyPasswordButton.IsEnabled = $false
+        $RevealPasswordButton.IsEnabled = $false
+        $OpenIntuneButton.IsEnabled = $false
+        $OpenEntraButton.IsEnabled = $false
+        $BitLockerKeySelector.ItemsSource = $null
+        $BitLockerKeySelector.IsEnabled = $false
+        Update-BitLockerSelection
         return
     }
 
     $NoSelectionPanel.Visibility = 'Collapsed'
     $DetailPanel.Visibility = 'Visible'
+    $DetailPanel.ScrollToTop()
     $CopyDeviceDetailsButton.IsEnabled = $true
     $DetailDeviceName.Text = [string]$selected.DeviceName
     $DetailPrimaryUser.Text = [string]$selected.PrimaryUser
     $DetailUserPrincipalName.Text = [string]$selected.UserPrincipalName
     $DetailUserPrincipalName.Visibility = if ([string]::IsNullOrWhiteSpace([string]$selected.UserPrincipalName)) { 'Collapsed' } else { 'Visible' }
-    $AccountNameText.Text = 'Account name not loaded'
     # Inventory metadata confirms a backup, not that a secret has been retrieved.
     $LapsTabButton.Content = if ([bool]$selected.LapsAvailable) { 'LAPS · Backed up' } else { 'LAPS · No backup' }
     $BitLockerTabButton.Content = "BitLocker · $($selected.BitLockerStatus)"
@@ -1131,18 +1230,22 @@ function Update-DetailPanel {
     $DetailOwnership.Text = [string]$selected.DeviceOwnerDisplay
     $DetailJoinType.Text = [string]$selected.TrustTypeDisplay
     $DetailSource.Text = [string]$selected.ManagementStateDisplay
-    $EntraOnlyNotice.Visibility = if ([bool]$selected.IsEntraOnly) { 'Visible' } else { 'Collapsed' }
+    $UnmanagedHeading.Text = [string]$selected.ManagementStateDisplay
+    $UnmanagedDescription.Text = if ($selected.IsRecoveryMetadataOnly) {
+        'No matching Intune or Entra device record'
+    } else { 'No matching Intune managed-device record' }
+    $EntraOnlyNotice.Visibility = if (-not $selected.IsIntuneManaged) { 'Visible' } else { 'Collapsed' }
     $EntraOnlyNotice.ToolTip = [string]$selected.ManagementStateDescription
     $intunePortalUri = Get-DeviceAdminPortalUri -Portal Intune -Device $selected
     $entraPortalUri = Get-DeviceAdminPortalUri -Portal Entra -Device $selected
-    $OpenIntuneButton.IsEnabled = $null -ne $intunePortalUri
-    $OpenEntraButton.IsEnabled = $null -ne $entraPortalUri
-    $OpenIntuneButton.ToolTip = if ($null -ne $intunePortalUri) { 'Open this device in the Microsoft Intune admin center' } else { 'No matching Intune managed-device record' }
-    $OpenEntraButton.ToolTip = if ($null -ne $entraPortalUri) { 'Open this device in the Microsoft Entra admin center' } else { 'No matching Microsoft Entra device object' }
+    $OpenIntuneButton.IsEnabled = -not $DemoMode -and $null -ne $intunePortalUri
+    $OpenEntraButton.IsEnabled = -not $DemoMode -and $null -ne $entraPortalUri
+    $OpenIntuneButton.ToolTip = if ($DemoMode) { 'Portal links are unavailable in demo mode.' } elseif ($null -ne $intunePortalUri) { 'Open this device in the Microsoft Intune admin center' } else { 'No matching Intune managed-device record' }
+    $OpenEntraButton.ToolTip = if ($DemoMode) { 'Portal links are unavailable in demo mode.' } elseif ($null -ne $entraPortalUri) { 'Open this device in the Microsoft Entra admin center' } else { 'No matching Microsoft Entra device object' }
 
     $brushConverter = [Windows.Media.BrushConverter]::new()
     $DetailManagementBadge.ToolTip = [string]$selected.ManagementStateDescription
-    if ([bool]$selected.IsEntraOnly) {
+    if (-not $selected.IsIntuneManaged) {
         $DetailManagementBadge.Background = $brushConverter.ConvertFromString('#FFF7ED')
         $DetailManagementBadge.BorderBrush = $brushConverter.ConvertFromString('#FED7AA')
         $DetailSourceDot.Fill = $brushConverter.ConvertFromString('#D97706')
@@ -1169,7 +1272,6 @@ function Update-DetailPanel {
 
     $CopyPasswordButton.IsEnabled = [bool]$selected.LapsAvailable -and $script:IsSignedIn
     $RevealPasswordButton.IsEnabled = [bool]$selected.LapsAvailable -and $script:IsSignedIn
-    $CopyAccountButton.IsEnabled = $false
 
     $script:SelectionChanging = $true
     try {
@@ -1190,6 +1292,7 @@ function Update-DetailPanel {
         $targetTab = 'LAPS'
     }
     Set-RecoveryTab -Tab $targetTab
+    Sync-RecoveryKeySearch
     $null = Update-ClipboardStatusForSelection
     Update-OperationControls
 }
@@ -1241,6 +1344,27 @@ function Get-DeviceFilter {
     }.GetNewClosure()
 }
 
+function Sync-RecoveryKeySearch {
+    # Search indexes key IDs as well as device metadata. The selected device
+    # may not change, so SelectionChanged alone cannot select the matched key.
+    $query = $SearchBox.Text.Trim()
+    if ($query -notmatch '^[a-f0-9]{8}[a-f0-9-]*$') { return }
+    $match = $null
+    foreach ($key in $BitLockerKeySelector.Items) {
+        if (-not $key.Id.StartsWith($query, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($null -ne $match) {
+            $BitLockerKeySelector.SelectedIndex = -1
+            Set-RecoveryTab -Tab BitLocker
+            return
+        }
+        $match = $key
+    }
+    if ($null -ne $match) {
+        $BitLockerKeySelector.SelectedItem = $match
+        Set-RecoveryTab -Tab BitLocker
+    }
+}
+
 function Refresh-DeviceFilter {
     if ($null -eq $script:DeviceView) { return }
     $script:DeviceView.Filter = Get-DeviceFilter
@@ -1253,6 +1377,9 @@ function Refresh-DeviceFilter {
         $DeviceGrid.SelectedItem = $script:DeviceView.GetItemAt(0)
         $DeviceGrid.ScrollIntoView($DeviceGrid.SelectedItem)
     }
+    # SelectedItem alone can leave CurrentCell on a filtered-out row. That
+    # stale row becomes the keyboard target again when the search is cleared.
+    $DeviceGrid.CurrentItem = $DeviceGrid.SelectedItem
 }
 
 function Get-InventorySelectionId {
@@ -1272,6 +1399,7 @@ function Set-DeviceInventory {
     param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Devices)
 
     $previousId = Get-InventorySelectionId (Get-SelectedDevice)
+    $previousTab = $script:ActiveRecoveryTab
     $previousKeyId = if ($null -ne $BitLockerKeySelector.SelectedItem) { $BitLockerKeySelector.SelectedItem.Id }
     $sorts = @(if ($null -ne $script:DeviceView) { $script:DeviceView.SortDescriptions })
 
@@ -1311,6 +1439,7 @@ function Set-DeviceInventory {
     }
     $selection = if ($restoreSelection) { $previousRow } elseif (-not $view.IsEmpty) { $view.GetItemAt(0) }
     $DeviceGrid.SelectedItem = $selection
+    $DeviceGrid.CurrentItem = $selection
     foreach ($column in $DeviceGrid.Columns) {
         $sort = $sorts | Where-Object PropertyName -eq $column.SortMemberPath | Select-Object -First 1
         $column.SortDirection = if ($null -ne $sort) { $sort.Direction }
@@ -1319,6 +1448,13 @@ function Set-DeviceInventory {
         foreach ($key in $BitLockerKeySelector.Items) {
             if ($key.Id -eq $previousKeyId) { $BitLockerKeySelector.SelectedItem = $key; break }
         }
+    }
+    # SelectionChanged already applied the search to the new row. Preserve a
+    # later manual choice on refresh when that recovery method still exists.
+    if ($restoreSelection -and $previousTab -ne $script:ActiveRecoveryTab -and
+        (($previousTab -eq 'LAPS' -and $selection.LapsAvailable) -or
+         ($previousTab -eq 'BitLocker' -and $selection.BitLockerAvailable))) {
+        Set-RecoveryTab -Tab $previousTab
     }
     Update-FilteredCount
     if ($null -ne $selection) { $DeviceGrid.ScrollIntoView($selection) } else { Update-DetailPanel }
@@ -1342,10 +1478,12 @@ function Complete-CredentialAction {
         return
     }
 
-    $script:CurrentCredential = $Credential
-    if ($script:RevealedSecretKind -ne 'LAPS') {
+    # Reusing the same hidden result must not restart its retention timer.
+    if ($script:RevealedSecretKind -ne 'LAPS' -and
+        ($Action -eq 'Reveal' -or -not [object]::ReferenceEquals($script:CurrentCredential, $Credential))) {
         $script:CredentialExpiresAt = (Get-SensitiveClockNow).AddSeconds($settings.RevealSeconds)
     }
+    $script:CurrentCredential = $Credential
     $AccountNameText.Text = [string]$Credential.AccountName
     $CopyAccountButton.IsEnabled = $true
     $CopyPasswordButtonText.Text = 'Copy password'
@@ -1450,10 +1588,11 @@ function Complete-BitLockerAction {
         return
     }
 
-    $script:CurrentBitLockerKey = $KeyResult
-    if ($script:RevealedSecretKind -ne 'BitLocker') {
+    if ($script:RevealedSecretKind -ne 'BitLocker' -and
+        ($Action -eq 'Reveal' -or -not [object]::ReferenceEquals($script:CurrentBitLockerKey, $KeyResult))) {
         $script:BitLockerExpiresAt = (Get-SensitiveClockNow).AddSeconds($settings.RevealSeconds)
     }
+    $script:CurrentBitLockerKey = $KeyResult
     $CopyRecoveryKeyButtonText.Text = 'Copy recovery key'
 
     if ($Action -eq 'Copy') {
@@ -1600,11 +1739,28 @@ function Complete-GraphOperation {
         }
         $result = [pscustomobject]@{ Kind='Error'; ErrorCode='UnexpectedOperationResult'; Message='The background operation returned an unexpected result.'; StatusCode=$null }
     }
-    if ($null -ne $script:GraphPowerShell) { $script:GraphPowerShell.Streams.ClearStreams() }
+    if ($null -ne $script:GraphPowerShell) {
+        $script:GraphPowerShell.Streams.ClearStreams()
+        # Caught SDK exceptions also enter the private worker's automatic
+        # history. Release those references after EndInvoke, even on cancel.
+        if ($script:GraphPowerShell -is [PowerShell] -and $null -ne $script:GraphRunspace -and
+            $script:GraphRunspace.RunspaceAvailability -eq 'Available') {
+            $script:GraphRunspace.SessionStateProxy.GetVariable('Error').Clear()
+        }
+    }
     $Operation.Output.Clear()
     $Operation.Input.Dispose()
     $Operation.Output.Dispose()
     $script:CurrentOperation = $null
+
+    if ($operationName -eq 'Authenticate' -and $Operation.CancellationRequested) {
+        Clear-AuthenticationClipboard
+        $AuthOverlay.Visibility = 'Collapsed'
+        Set-AuthenticationDisplay -SignedIn $false -Text 'Sign-in required'
+        Restore-SecretActionControls
+        Set-AppStatus -Message 'The Windows session changed. Select Sign in to reconnect.'
+        return
+    }
 
     $failureCategory = $null
     if ($result.Kind -eq 'Error') {
@@ -1813,9 +1969,16 @@ function Process-OperationOutput {
         if ($operation.Name -in @('Authenticate', 'MicrosoftVerification')) {
             $deviceCode = Get-DeviceCodeFromMessage -Message $item
             if ($null -ne $deviceCode) {
+                # A terminal response may have arrived before this dispatcher tick.
+                # No interaction is needed, and an unseen code cannot grant fallback.
+                if ($null -eq $operation.AsyncResult -or $operation.AsyncResult.IsCompleted) { continue }
                 if ($operation.Name -eq 'Authenticate') {
+                    if ($operation.CancellationRequested -or $null -eq $script:AuthenticationVerificationGeneration -or
+                        $script:AuthenticationVerificationGeneration -ne $script:SecretVerificationGeneration) { continue }
                     $script:AuthenticationDeviceCodeObserved = $true
                 }
+                elseif ($script:RecoveryRequestCanceled -or $null -eq $script:PendingSecretRequest -or
+                    $script:PendingSecretRequest.VerificationGeneration -ne $script:SecretVerificationGeneration) { continue }
                 Set-DeviceCode -Code $deviceCode.UserCode
             }
         }
@@ -1890,21 +2053,31 @@ function Save-WindowPreview {
     $bitmap.Render($visual)
     $encoder = [System.Windows.Media.Imaging.PngBitmapEncoder]::new()
     $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
-    $parent = Split-Path -Parent $Path
-    if (-not [string]::IsNullOrWhiteSpace($parent)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
+    # Resolve relative output against the caller's PowerShell location. The
+    # process working directory need not follow Set-Location or Push-Location.
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
     $stream = [IO.File]::Open($Path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try { $encoder.Save($stream) } finally { $stream.Dispose() }
 }
 
 $searchDebounceTimer = [System.Windows.Threading.DispatcherTimer]::new()
 $searchDebounceTimer.Interval = [TimeSpan]::FromMilliseconds(150)
-$searchDebounceTimer.Add_Tick({ $searchDebounceTimer.Stop(); Refresh-DeviceFilter })
+$searchDebounceTimer.Add_Tick({
+    $searchDebounceTimer.Stop()
+    Refresh-DeviceFilter
+    Sync-RecoveryKeySearch
+    $DetailPanel.IsEnabled = $true
+})
 $SearchBox.Add_TextChanged({
     $SearchHint.Visibility = if ([string]::IsNullOrEmpty($SearchBox.Text) -and -not $SearchBox.IsKeyboardFocusWithin) { 'Visible' } else { 'Collapsed' }
     $ClearSearchButton.Visibility = if ([string]::IsNullOrEmpty($SearchBox.Text)) { 'Collapsed' } else { 'Visible' }
     $searchDebounceTimer.Stop()
+    # The old row is still visible during debounce. Never act on that row
+    # after the operator has started looking for another device.
+    Cancel-PendingRecoveryAction
+    if ($null -ne $script:RevealedSecretKind) { Clear-SecretDisplay }
+    $DetailPanel.IsEnabled = $false
     $searchDebounceTimer.Start()
 })
 $SearchBox.Add_GotKeyboardFocus({ $SearchHint.Visibility = 'Collapsed' })
@@ -2023,13 +2196,13 @@ $window.Add_PreviewKeyDown({
     }
     elseif ($modifiers -eq ([System.Windows.Input.ModifierKeys]::Control -bor [System.Windows.Input.ModifierKeys]::Shift) -and
         $eventArgs.Key -eq [System.Windows.Input.Key]::C) {
+        $eventArgs.Handled = $true
+        if ($searchDebounceTimer.IsEnabled -or $BitLockerKeySelector.IsDropDownOpen) { return }
         if ($script:ActiveRecoveryTab -eq 'BitLocker' -and $CopyRecoveryKeyButton.IsEnabled) {
             Invoke-BitLockerAction -Action 'Copy'
-            $eventArgs.Handled = $true
         }
         elseif ($script:ActiveRecoveryTab -eq 'LAPS' -and $CopyPasswordButton.IsEnabled) {
             Invoke-CredentialAction -Action 'Copy'
-            $eventArgs.Handled = $true
         }
     }
     elseif ($eventArgs.Key -eq [System.Windows.Input.Key]::F5 -and $null -eq $script:CurrentOperation) {
@@ -2049,7 +2222,8 @@ $window.Add_PreviewKeyDown({
             Clear-SecretDisplay -PreservePasswordStatus:$preserveLapsStatus -PreserveBitLockerStatus:$preserveBitLockerStatus
             if ($preserveLapsStatus -or $preserveBitLockerStatus) { $null = Update-ClipboardStatusForSelection }
         }
-        $eventArgs.Handled = $true
+        # The ComboBox still needs Escape to dismiss an open drop-down.
+        $eventArgs.Handled = -not $BitLockerKeySelector.IsDropDownOpen
     }
 })
 
@@ -2082,7 +2256,7 @@ $pollTimer.Add_Tick({
         catch {
             # Keep ownership and retry. Contention does not mean somebody replaced the secret.
             $script:ClipboardClearAt = $now.AddSeconds(1)
-            Set-AppStatus -Message 'Clipboard is busy — secure cleanup will retry'
+            Show-Toast -Message 'Clipboard cleanup was delayed. Workbench will retry.' -Kind Error
         }
         if ($clipboardCleanupComplete) {
             $script:ClipboardClearAt = [DateTimeOffset]::MinValue
@@ -2131,45 +2305,7 @@ $pollTimer.Add_Tick({
     }
 })
 
-# WPF's window procedure runs on the PowerShell/UI thread. SystemEvents invokes
-# callbacks on its own thread, where a PowerShell scriptblock has no runspace.
-$sessionMessageHook = [System.Windows.Interop.HwndSourceHook]{
-    param([IntPtr]$hwnd, [int]$message, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
-
-    # WM_WTSSESSION_CHANGE: console/remote disconnect, logoff, SessionLock.
-    if ($message -eq 0x02B1 -and $wParam.ToInt32() -in @(2, 4, 6, 7)) {
-        Clear-SecretVerificationState
-        Clear-SecretDisplay
-        try {
-            $null = [M365Workbench.Security.SecureClipboard]::ClearIfUnchanged($false)
-            $script:ClipboardClearAt = [DateTimeOffset]::MinValue
-            $script:ClipboardDeviceId = $null
-            $script:ClipboardKind = $null
-            $script:ClipboardRecoveryKeyId = $null
-        }
-        catch { $script:ClipboardClearAt = (Get-SensitiveClockNow) }
-    }
-    return [IntPtr]::Zero
-}
-$sessionWindowHandle = ([System.Windows.Interop.WindowInteropHelper]::new($window)).EnsureHandle()
-$sessionWindowSource = [System.Windows.Interop.HwndSource]::FromHwnd($sessionWindowHandle)
-$sessionWindowSource.AddHook($sessionMessageHook)
-[M365Workbench.Security.WindowsSessionNotifications]::Register($sessionWindowHandle)
-$window.Add_Closing({
-    param($sender, $eventArgs)
-    try { $null = [M365Workbench.Security.SecureClipboard]::ClearIfUnchanged() }
-    catch {
-        # Keep the timer alive until Windows releases our clipboard item.
-        $eventArgs.Cancel = $true
-        $script:ClipboardClearAt = Get-SensitiveClockNow
-        Show-Toast -Message 'Clipboard is busy. Secure cleanup will retry; close the app again in a moment.' -Kind Error
-        return
-    }
-    [M365Workbench.Security.WindowsSessionNotifications]::Unregister($sessionWindowHandle)
-    $sessionWindowSource.RemoveHook($sessionMessageHook)
-})
-
-$window.Add_Loaded({
+function Initialize-Workspace {
     $script:AppStarted = $true
     $onlyRecoveryReady = if ($settings.ContainsKey('OnlyRecoveryReadyByDefault')) {
         [bool]$settings.OnlyRecoveryReadyByDefault
@@ -2195,10 +2331,13 @@ $window.Add_Loaded({
     else {
         Start-Authentication
     }
+}
 
-    $pollTimer.Start()
-
-    if (-not [string]::IsNullOrWhiteSpace($RenderPreviewPath)) {
+if ($isPreview) {
+    # Arrange the real client visual directly. No native owner, session hook,
+    # focus transfer, polling timer or modal message loop is needed for a PNG.
+    try {
+        Initialize-Workspace
         if ($RenderPreviewState -eq 'MicrosoftVerification') {
             $AuthOverlayTitle.Text = 'Verify with Microsoft'
             $AuthOverlaySubtitle.Text = 'Required before accessing recovery data'
@@ -2227,18 +2366,58 @@ $window.Add_Loaded({
             # Presentation only; preview mode never starts a Graph operation.
             Set-InventoryLoadingState
         }
-        elseif ($DemoMode) {
+        else {
             Set-RecoveryTab -Tab 'LAPS'
             if ($null -ne $DeviceGrid.SelectedItem -and $DeviceGrid.Columns.Count -gt 3) {
                 $DeviceGrid.CurrentCell = [System.Windows.Controls.DataGridCellInfo]::new($DeviceGrid.SelectedItem, $DeviceGrid.Columns[3])
-                $null = $DeviceGrid.Focus()
             }
         }
-        $window.Dispatcher.BeginInvoke([Action]{
-            Save-WindowPreview -Path $RenderPreviewPath
-            $window.Close()
-        }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle) | Out-Null
+        $root = $window.Content
+        $root.Measure([Windows.Size]::new(1280, 1000))
+        $root.Arrange([Windows.Rect]::new(0, 0, 1280, 1000))
+        $root.UpdateLayout()
+        Save-WindowPreview -Path $RenderPreviewPath
     }
+    finally { $window.Close() }
+    return
+}
+
+# WPF's window procedure runs on the PowerShell/UI thread. SystemEvents invokes
+# callbacks on its own thread, where a PowerShell scriptblock has no runspace.
+$sessionMessageHook = [System.Windows.Interop.HwndSourceHook]{
+    param([IntPtr]$hwnd, [int]$message, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
+
+    # WM_WTSSESSION_CHANGE: console/remote disconnect, logoff, SessionLock.
+    if ($message -eq 0x02B1 -and $wParam.ToInt32() -in @(2, 4, 6, 7)) {
+        Clear-SecretVerificationState
+        Clear-SecretDisplay
+        Clear-AuthenticationClipboard -NonBlocking
+    }
+    return [IntPtr]::Zero
+}
+$sessionWindowHandle = ([System.Windows.Interop.WindowInteropHelper]::new($window)).EnsureHandle()
+$sessionWindowSource = [System.Windows.Interop.HwndSource]::FromHwnd($sessionWindowHandle)
+$sessionWindowSource.AddHook($sessionMessageHook)
+[M365Workbench.Security.WindowsSessionNotifications]::Register($sessionWindowHandle)
+$window.Add_Closing({
+    param($sender, $eventArgs)
+    Clear-AuthenticationClipboard -NonBlocking
+    if ($script:ClipboardClearAt -ne [DateTimeOffset]::MinValue) {
+        # Keep the timer alive until Windows releases our clipboard item.
+        # The request to close still ends verification and any visible reveal.
+        $eventArgs.Cancel = $true
+        Clear-SecretVerificationState
+        Clear-SecretDisplay
+        Show-Toast -Message 'Clipboard is busy. Secure cleanup will retry; close the app again in a moment.' -Kind Error
+        return
+    }
+    [M365Workbench.Security.WindowsSessionNotifications]::Unregister($sessionWindowHandle)
+    $sessionWindowSource.RemoveHook($sessionMessageHook)
+})
+
+$window.Add_Loaded({
+    Initialize-Workspace
+    $pollTimer.Start()
 })
 
 $window.Add_Closed({
@@ -2263,6 +2442,10 @@ $window.Add_Closed({
     $null = $window.ShowDialog()
 }
 catch {
+    if ($isPreview) {
+        [Console]::Error.WriteLine('Demo preview failed. Check the output path, PowerShell version and application files.')
+        exit 1
+    }
     Add-Type -AssemblyName PresentationFramework
     $safeMessage = if ($script:AppStarted) {
         'Intune Device Workbench encountered an unexpected local error. Restart the app and try again.'

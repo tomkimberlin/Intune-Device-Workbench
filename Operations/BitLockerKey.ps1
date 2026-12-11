@@ -18,16 +18,19 @@ try {
     $escapedKeyId = [Uri]::EscapeDataString($parsedKeyId.ToString())
     $uri = "https://graph.microsoft.com/v1.0/informationProtection/bitlocker/recoveryKeys/$escapedKeyId`?`$select=id,key,deviceId"
     $response = Invoke-MgGraphRequest -Method GET -Uri $uri -OutputType PSObject -ErrorAction Stop
-    if ([guid]$response.id -ne $parsedKeyId) {
+    if ($response -isnot [pscustomobject] -or
+        ($response.id -isnot [string] -and $response.id -isnot [guid]) -or
+        [guid]$response.id -ne $parsedKeyId) {
         throw 'Microsoft Graph returned a different BitLocker recovery-key record.'
     }
     $responseDeviceId = [guid]::Empty
-    if (-not [guid]::TryParse([string]$response.deviceId, [ref]$responseDeviceId) -or $responseDeviceId -ne $parsedDeviceId) {
+    if (($response.deviceId -isnot [string] -and $response.deviceId -isnot [guid]) -or
+        -not [guid]::TryParse([string]$response.deviceId, [ref]$responseDeviceId) -or $responseDeviceId -ne $parsedDeviceId) {
         throw 'Microsoft Graph returned a BitLocker key for a different device.'
     }
 
-    $recoveryKey = ([string]$response.key).Trim()
-    if (-not (Test-BitLockerRecoveryKey -Value $recoveryKey)) {
+    if ($response.key -is [string]) { $recoveryKey = $response.key.Trim() }
+    if ($null -eq $recoveryKey -or -not (Test-BitLockerRecoveryKey -Value $recoveryKey)) {
         throw 'Microsoft Graph did not return a valid 48-digit BitLocker recovery key.'
     }
 
@@ -42,7 +45,9 @@ catch {
     ConvertTo-GraphOperationError -ErrorRecord $_
 }
 finally {
-    if ($null -ne $response -and $null -ne $response.PSObject.Properties['key']) { $response.key = $null }
+    foreach ($record in @($response)) {
+        if ($null -ne $record -and $null -ne $record.PSObject.Properties['key']) { $record.key = $null }
+    }
     $recoveryKey = $null
     $response = $null
 }

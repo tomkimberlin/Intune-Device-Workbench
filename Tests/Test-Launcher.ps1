@@ -48,6 +48,19 @@ if ($PSVersionTable.PSVersion -ge [version]'7.4' -and [Threading.Thread]::Curren
         $start.Environment['ProgramFiles'] = Join-Path $fixture 'NoMachineInstall'
         $start.Environment['LOCALAPPDATA'] = Join-Path $fixture 'NoStoreInstall'
         $start.Environment['PATH'] = $PSHOME
+        foreach ($launcher in @('Launch-IntuneDeviceWorkbench.cmd', 'Launch-M365Workbench.cmd')) {
+            $start.Arguments = "/d /c $launcher -DemoMode"
+            $start.RedirectStandardError = $true
+            $unsupported = [Diagnostics.Process]::Start($start)
+            try {
+                if (-not $unsupported.WaitForExit(10000)) { throw 'The launcher did not reject unsupported options.' }
+                Assert-True -Condition ($unsupported.ExitCode -eq 2 -and $unsupported.StandardError.ReadToEnd().Contains('IntuneDeviceWorkbench.ps1') -and
+                    -not [IO.File]::Exists($marker)) -Name "$launcher refuses unsupported switches instead of silently starting a normal session"
+            }
+            finally { $unsupported.Dispose() }
+        }
+        $start.RedirectStandardError = $false
+        $start.Arguments = '/d /c Launch-M365Workbench.cmd'
         $process = [Diagnostics.Process]::Start($start)
         $exited = $process.WaitForExit(20000)
         if (-not $exited) { $process.Kill($true); throw 'The compatibility launcher timed out.' }
