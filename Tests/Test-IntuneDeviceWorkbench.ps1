@@ -574,3 +574,6 @@ Write-Host "$($script:Passed) passed; $($script:Failed) failed"
 if ($script:Failed -gt 0) {
     exit 1
 }
+# Actions propagates the last native exit code, including the expected
+# failure from the invalid-preview checks. Report the suite result instead.
+exit 0
