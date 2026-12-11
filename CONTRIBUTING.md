@@ -11,7 +11,7 @@ Thanks for helping improve Intune Device Workbench.
 
 ## Development setup
 
-The project targets Windows PowerShell 7 and WPF. Demo mode and the test suite are offline and do not require a tenant:
+The project uses PowerShell 7.4 or later on Windows and WPF. You can run the demo and tests offline without a tenant.
 
 ```powershell
 pwsh.exe -NoLogo -NoProfile -STA -File .\IntuneDeviceWorkbench.ps1 -DemoMode
@@ -29,6 +29,20 @@ Use the [Windows smoke-test checklist](docs/WINDOWS-SMOKE-TEST.md) for interacti
 Edit `assets/WorkbenchWindow.xaml` for window layout changes. Workbench and the offline rendering and accessibility tests load this same file.
 
 The scripts in `Operations/` handle Microsoft sign-in, inventory and recovery requests. The window runs them in the background. The offline tests call the same scripts with synthetic responses.
+
+## Measuring inventory performance
+
+Run the optional benchmark in a fresh PowerShell process. It builds synthetic metadata for 2,000 devices with an assignment, Entra record, LAPS backup and BitLocker record for each one.
+
+```powershell
+pwsh.exe -NoProfile -NonInteractive -File .\Tests\Measure-Inventory.ps1 -Size 2000 -Warmups 3 -Trials 12
+```
+
+The script measures the local merge and initial sort. It reports median and 90th percentile latency, median managed allocation on the calling thread and a SHA-256 digest of the complete rows. Fixture construction and hashing run outside the timer. The result excludes network calls, WPF rendering and startup.
+
+To compare revisions, use `-ModulePath` to point the same script at a trusted checkout's `M365Workbench.Core.psm1`. Keep the inputs, PowerShell version, locale and time zone the same. Alternate the order of the runs and compare the digests before interpreting timings. Dates in the output depend on the local clock and locale. Avoid fixed timing thresholds in CI.
+
+`Inventory.cs` contains the metadata validation, join, sorting and search logic. The application compiles it alongside the existing native helpers. The core module loads it on demand for callers outside the application. The scripts in `Operations/` continue to control all Graph requests.
 
 ## Pull requests
 

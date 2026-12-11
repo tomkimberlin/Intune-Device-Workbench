@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Intune Device Workbench · 2026.12.11.1"
+        Title="Intune Device Workbench · 2026.12.11.2"
         Width="1280" Height="780" MinWidth="840" MinHeight="480"
         WindowStartupLocation="CenterScreen"
         Background="#F5F7FB"
@@ -189,9 +189,17 @@
                     CornerRadius="6"
                     Padding="{TemplateBinding Padding}"
                     SnapsToDevicePixels="True">
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                                SnapsToDevicePixels="True"/>
+              <StackPanel>
+                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                  SnapsToDevicePixels="True"/>
+                <TextBlock x:Name="RecoveryKeyItemId"
+                           Text="{Binding Id, StringFormat='ID {0}'}"
+                           FontSize="10"
+                           Foreground="#475569"
+                           Margin="0,2,0,0"
+                           TextWrapping="Wrap"/>
+              </StackPanel>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsHighlighted" Value="True">
@@ -238,7 +246,7 @@
                          FontSize="10"
                          Margin="0,2,0,0"
                          TextWrapping="Wrap">
-                <Run Text="Backed up "/><Run Text="{Binding CreatedDisplay}"/>
+                <Run Text="Backed up "/><Run Text="{Binding CreatedDisplay, Mode=OneWay}"/>
               </TextBlock>
             </Grid>
           </DataTemplate>
@@ -301,7 +309,7 @@
                      Placement="Bottom"
                      PopupAnimation="Fade">
                 <Border x:Name="RecoveryKeyDropDownSurface"
-                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                        Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
                         Background="White"
                         BorderBrush="#D8E1EC"
                         BorderThickness="1"
@@ -312,7 +320,7 @@
                     <DropShadowEffect Color="#172033" BlurRadius="18" ShadowDepth="5" Opacity="0.18"/>
                   </Border.Effect>
                   <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                CanContentScroll="True"
+                                CanContentScroll="False"
                                 HorizontalScrollBarVisibility="Disabled"
                                 VerticalScrollBarVisibility="Auto"
                                 SnapsToDevicePixels="True">

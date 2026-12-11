@@ -39,6 +39,11 @@
     $forward = Get-CurrentManagedDeviceMap @($old, $new)
     $reverse = Get-CurrentManagedDeviceMap @($new, $old)
     Assert-True -Condition (@($forward.Values)[0].id -eq @($reverse.Values)[0].id) -Name 'Completely tied enrollments have a stable identity across page reorderings'
+    $canonical = $old.id
+    $old.id = ([guid]$canonical).ToString('B')
+    $tied = Get-CurrentManagedDeviceMap @($old, $new)
+    Assert-True -Condition ([guid]@($tied.Values)[0].id -eq [guid]$canonical) -Name 'Tied enrollments compare canonical IDs regardless of formatting'
+    $old.id=$canonical
     $old.azureADDeviceId = [guid]::Empty
     $new.azureADDeviceId = $null
     $new.id = ([guid]$old.id).ToString('B')
@@ -50,7 +55,7 @@
 # without modifying the module, authenticating, or making network requests.
 & {
     $coreAst=[Management.Automation.Language.Parser]::ParseFile($modulePath,[ref]$null,[ref]$null)
-    foreach($name in @('Get-PropertyValue','ConvertTo-DeviceId','Get-IntunePrimaryUserMap')) {
+    foreach($name in @('Initialize-InventoryTypes','Get-IntunePrimaryUserMap')) {
         . ([scriptblock]::Create($coreAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true).Extent.Text))
     }
     $devices=@(1..21 | ForEach-Object {[pscustomobject]@{id=('11111111-1111-4111-8111-{0:000000000000}' -f $_);operatingSystem='Windows'}})
@@ -74,6 +79,13 @@
                 BadUser {$page.value=@([pscustomobject]@{displayName='Not identifiable'})}
                 InvalidName {$page.value[0].displayName=[pscustomobject]@{name='Example'}}
                 ArrayUpn {$page.value[0].userPrincipalName=@('assigned@contoso.com')}
+                ExtendedStatus { $status=401 | Add-Member -NotePropertyName Fixture -NotePropertyValue 1 -PassThru }
+                LongPagination {
+                    if ($script:PrimaryFixtureCalls -lt $script:PageLimit) {
+                        $page | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue ('https://graph.microsoft.com/v1.0/deviceManagement/managedDevices/'+$deviceId+'/users?$skiptoken=opaque%2Bvalue%3D%26&page='+($script:PrimaryFixtureCalls+1))
+                    }
+                    if ($script:PrimaryFixtureCalls -gt 1 -and $request.url -cne ('/deviceManagement/managedDevices/'+$deviceId+'/users?$skiptoken=opaque%2Bvalue%3D%26&page='+$script:PrimaryFixtureCalls)) { throw 'Opaque pagination token changed.' }
+                }
                 Pagination {
                     if($request.url -notmatch 'skiptoken') { $page | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue ('https://graph.microsoft.com/v1.0/deviceManagement/managedDevices/'+$deviceId+'/users?$skiptoken=page2') }
                     else {
@@ -125,6 +137,20 @@
         try {$null=Get-IntunePrimaryUserMap -ManagedDevices @($devices[0])} catch {$caughtStatus=$_.Exception.ResponseStatusCode}
         Assert-Equal -Actual $caughtStatus -Expected $status -Name "Batch subrequest failure retains its HTTP status for normal inventory recovery: $status"
     }
+    $script:PrimaryFixtureMode='ExtendedStatus'
+    $caughtStatus=0
+    try { $null=Get-IntunePrimaryUserMap @($devices[0]) } catch { $caughtStatus=Get-GraphErrorStatusCode $_.Exception }
+    Assert-Equal -Actual $caughtStatus -Expected 401 -Name 'An extended PowerShell status code still indicates loss of authentication'
+    $script:PrimaryFixtureMode='LongPagination'
+    $script:PrimaryFixtureCalls=0
+    $script:PageLimit=100
+    $map=Get-IntunePrimaryUserMap @($devices[0])
+    Assert-True -Condition ($script:PrimaryFixtureCalls -eq 100 -and $map[$devices[0].id].Count -eq 1) -Name 'Opaque page tokens and duplicate assignments survive the last allowed page'
+    $script:PrimaryFixtureCalls=0
+    $script:PageLimit=101
+    $rejected=$false
+    try { $null=Get-IntunePrimaryUserMap @($devices[0]) } catch { $rejected=$true }
+    Assert-True -Condition ($rejected -and $script:PrimaryFixtureCalls -eq 100) -Name 'A continuation beyond the page limit stops before another primary-user request'
     $script:PrimaryFixtureMode='UnsafePage'
     foreach($url in @('https://example.com/v1.0/users','http://graph.microsoft.com/v1.0/users','https://graph.microsoft.com:444/v1.0/users','https://graph.microsoft.com/v1.0/users','/v1.0/users')) {
         $script:PrimaryFixtureNextLink=$url;$script:PrimaryFixtureCalls=0;$rejected=$false

@@ -304,6 +304,58 @@ function Invoke-MgGraphRequest { [pscustomobject]@{ unexpected='malformed collec
         $BitLockerKeySelector.SelectedIndex=-1
         Update-BitLockerSelection
         Assert-True -Condition ($BitLockerKeyIdText.Text -eq '' -and -not $CopyRecoveryKeyButton.IsEnabled) -Name 'Clearing the recovery-key selection also clears its identifying label'
+        # Results from a failed worker or from multiple terminal responses
+        # must not publish a partial inventory or a recovery value.
+        $applied=$script:WorkflowApplied
+        $success="[pscustomobject]@{Kind='InventoryResult';Devices=@('partial');LoadedAt=[DateTimeOffset]::Now}"
+        $lost="[pscustomobject]@{Kind='Error';ErrorCode='Authentication';Message='';StatusCode=401}"
+        foreach ($cmd in @(
+            "$success; throw [Net.Http.HttpRequestException]::new('Synthetic status',`$null,[Net.HttpStatusCode]::Unauthorized)",
+            "$lost; $success"
+        )) {
+            $script:IsSignedIn=$true
+            $script:AllDevices=@('known snapshot')
+            $null=Start-WorkflowCommand -Name Inventory -ScriptText $cmd
+            Wait-WorkflowFixture
+            Assert-True -Condition ($script:WorkflowApplied -eq $applied -and $script:AllDevices[0] -eq 'known snapshot' -and
+                -not $script:IsSignedIn -and -not $CopyPasswordButton.IsEnabled) -Name 'A late or out-of-order sign-in failure overrides partial inventory output'
+        }
+        $script:IsSignedIn=$true
+        $script:RecoveryRequestCanceled=$false
+        $script:PendingCredentialAction='Copy'
+        $script:PendingCredentialVerificationGeneration=0
+        $first=[pscustomobject]@{Kind='CredentialResult';Password='synthetic first'}
+        $second=[pscustomobject]@{Kind='CredentialResult';Password='synthetic second'}
+        $null=Start-WorkflowCommand -Name Credential -ScriptText 'param($a,$b) $a; $b' -Arguments @($first,$second)
+        Wait-WorkflowFixture
+        Assert-True -Condition ($script:WorkflowExposed -eq 0 -and $null -eq $first.Password -and $null -eq $second.Password) -Name 'Conflicting terminal recovery results are rejected and both payloads cleared'
+        $busy="[pscustomobject]@{Kind='Error';ErrorCode='Service';Message='';StatusCode=503}"
+        foreach ($cmd in @("$lost; $busy", "$busy; $lost", "Write-Error -Exception ([Net.Http.HttpRequestException]::new('Synthetic',`$null,[Net.HttpStatusCode]::Unauthorized)) -ErrorAction Continue; $success")) {
+            $script:IsSignedIn=$true
+            $null=Start-WorkflowCommand -Name Inventory -ScriptText $cmd
+            Wait-WorkflowFixture
+            Assert-True -Condition (-not $script:IsSignedIn -and $script:WorkflowAuthText -eq 'Sign-in required' -and
+                $script:WorkflowApplied -eq $applied) -Name 'Authentication failure takes priority regardless of stream or result order'
+        }
+
+        # Stop can race with a completed worker awaiting its first UI poll.
+        $script:IsSignedIn=$true
+        $null=Start-WorkflowCommand -Name Inventory -ScriptText "throw [Threading.Tasks.TaskCanceledException]::new('The request timed out')"
+        if (-not $script:CurrentOperation.AsyncResult.AsyncWaitHandle.WaitOne(3000)) { throw 'The synthetic timeout did not finish.' }
+        Stop-InventoryLoad
+        Wait-WorkflowFixture
+        Assert-True -Condition (-not $script:IsSignedIn -and $script:WorkflowAuthText -eq 'Connection timed out' -and
+            $script:WorkflowApplied -eq $applied -and -not $CopyPasswordButton.IsEnabled) -Name 'Cancel after a completed timeout still revokes access'
+
+        $script:IsSignedIn=$true
+        $script:PendingCredentialAction='Copy'
+        $script:PendingCredentialVerificationGeneration=0
+        $partial=[pscustomobject]@{Kind='Error';ErrorCode='Authentication';StatusCode=401}
+        $discard=[pscustomobject]@{Kind='CredentialResult';Password='synthetic'}
+        $null=Start-WorkflowCommand -Name Credential -ScriptText 'param($a,$b) $a; $b' -Arguments @($partial,$discard)
+        Wait-WorkflowFixture
+        Assert-True -Condition ($null -eq $discard.Password -and $null -eq $script:CurrentOperation -and
+            -not $script:IsSignedIn -and $script:WorkflowExposed -eq 0) -Name 'A partial error still clears later payloads and releases the busy worker'
     }
     finally {
         if ($null -ne $script:GraphPowerShell) { $script:GraphPowerShell.Stop(); $script:GraphPowerShell.Dispose() }

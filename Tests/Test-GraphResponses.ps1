@@ -28,9 +28,12 @@
                         }
                         if ($Uri -notlike '*/$batch') { throw 'Unexpected request after a failed batch.' }
                         $statuses = $Scenario.Split('-')
+                        $second = [pscustomobject]@{id='1';status=[int]$statuses[2];body=$null}
+                        if ($Scenario -like '*-missing') { $second.PSObject.Properties.Remove('id') }
+                        if ($Scenario -like '*-unknown') { $second.id='unrecognized' }
                         return [pscustomobject]@{responses=@(
                             [pscustomobject]@{id='2';status=[int]$statuses[1];body=$null}
-                            [pscustomobject]@{id='1';status=[int]$statuses[2];body=$null}
+                            $second
                         )}
                     }
                     if ($Scenario -in @('RepeatedKey','ConflictingKey','MissingKeyDevice','InvalidKeyDevice','ArrayKeyDevice') -and $Uri -like '*/recoveryKeys') {
@@ -157,6 +160,8 @@
         @{ Pair='503-401'; Expected=401 }
         @{ Pair='429-503'; Expected=503 }
         @{ Pair='403-408'; Expected=408 }
+        @{ Pair='404-401-missing'; Expected=401 }
+        @{ Pair='200-503-unknown'; Expected=503 }
         @{ Pair='200-401'; Expected=401 } # The malformed success body must not hide the sign-in failure.
     )) {
         $fixture = Invoke-GraphResponseFixture 'Inventory' ('MixedBatch-' + $case.Pair)
@@ -190,6 +195,35 @@
         $result.Devices[0].IsEntraOnly -and $result.Devices[0].ManagementStateDisplay -eq 'Entra only' -and
         $null -ne (Get-DeviceAdminPortalUri Entra $result.Devices[0])) -Name 'Equivalent directory GUIDs preserve one true Entra-only device and its portal link'
 
+    $sameId = '33333333-3333-4333-8333-333333333333'
+    $oldBackup=[pscustomobject]@{id=$sameId;deviceName='DEMO-DEVICE-OLD';lastBackupDateTime='2026-01-01T00:00:00Z'}
+    $newBackup=[pscustomobject]@{id=$sameId;deviceName='DEMO-DEVICE-CURRENT';lastBackupDateTime='2026-05-01T00:00:00Z'}
+    $undatedKey=[pscustomobject]@{id='66666666-6666-4666-8666-666666666666';deviceId=$sameId}
+    $datedKey=[pscustomobject]@{id=$undatedKey.id;deviceId=$sameId;createdDateTime='2026-05-01T00:00:00Z';volumeType=1}
+    $otherKey=[pscustomobject]@{id='55555555-5555-4555-8555-555555555555';deviceId=$sameId;createdDateTime='2026-01-01T00:00:00Z'}
+    foreach ($reverse in @($false,$true)) {
+        $backups=@($newBackup,$oldBackup)
+        $overlap=@($undatedKey,$otherKey,$datedKey)
+        if ($reverse) { [array]::Reverse($backups); [array]::Reverse($overlap) }
+        $merged = Merge-IntuneLapsDeviceData -LapsMetadata $backups -BitLockerMetadata $overlap
+        Assert-True -Condition ($merged.DeviceName -eq 'DEMO-DEVICE-CURRENT' -and
+            $merged.LastBackupDateTime -eq [DateTimeOffset]$newBackup.lastBackupDateTime) -Name 'Repeated LAPS metadata keeps the most recent backup in either page order'
+        Assert-True -Condition ($merged.BitLockerKeyCount -eq 2 -and $merged.BitLockerKeys[0].Id -eq $datedKey.id -and
+            $merged.BitLockerKeys[0].VolumeDisplay -eq 'Operating system volume') -Name 'An incomplete overlap cannot replace the dated key or change newest-key ordering'
+    }
+
+    $complete = [pscustomobject]@{id=$sameId;deviceId=$sameId;displayName='DEMO-DEVICE-CURRENT';operatingSystem='Windows'}
+    $sparse = [pscustomobject]@{id=$sameId;deviceId=$sameId}
+    foreach ($overlap in @(@($complete,$sparse),@($sparse,$complete))) {
+        $rows = @(Merge-IntuneLapsDeviceData -EntraDevices $overlap)
+        Assert-True -Condition ($rows.Count -eq 1 -and $rows[0].DeviceName -eq $complete.displayName -and
+            $rows[0].IsEntraOnly) -Name 'Partial Entra page overlaps never remove a complete Windows device'
+    }
+
+    $extended = '11111111-1111-4111-8111-111111111111' | Add-Member -NotePropertyName Fixture -NotePropertyValue 1 -PassThru
+    $wrapped = [pscustomobject]@{id=$sameId;operatingSystem='Windows';azureADDeviceId=$extended;isEncrypted=($true | Add-Member -NotePropertyName Fixture -NotePropertyValue 1 -PassThru)}
+    $row = Merge-IntuneLapsDeviceData -ManagedDevices @($wrapped)
+    Assert-True -Condition ($row.EntraDeviceId -eq $extended -and $row.IsEncryptedDisplay -eq 'Yes') -Name 'Extended PowerShell primitives retain their GUID and boolean semantics'
     $recoveryOnly = @(Merge-IntuneLapsDeviceData -BitLockerMetadata @(
         [pscustomobject]@{id='55555555-5555-4555-8555-555555555555';deviceId='33333333-3333-4333-8333-333333333333'}
         [pscustomobject]@{id='66666666-6666-4666-8666-666666666666';deviceId='44444444-4444-4444-8444-444444444444'}
