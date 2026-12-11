@@ -23,8 +23,8 @@ I built Intune Device Workbench because I find Intune slow, and navigating from 
 - Identifies Entra-only records without assuming they are stale or safe to delete. **Recovery only** means backup metadata was returned without a matching Intune or Entra device in this snapshot. These rows stay out of the Entra-only filter.
 - Shows device, management, compliance, encryption, sync, and approximate Entra activity details, with a compact compliance badge beside the selected device name.
 - Copies the selected device name, actual primary user/UPN, serial number, and OS for a support ticket, without recovery secrets.
-- Preserves sorting and the selected recovery-key record across refreshes; a running refresh can be canceled without losing the previous inventory.
-- Searches by BitLocker key ID. Enter at least the first eight characters in device search to select a unique match on the selected device. If several keys share the prefix, choose a record in the picker and check the full ID before copying or revealing.
+- Keeps your sort order on refresh. If the selected device is still in the filtered results, Workbench keeps it and its active recovery tab. If a selected key disappears on that device, choose a replacement before copying or revealing it. Canceling a refresh keeps the last complete inventory.
+- Searches by BitLocker key ID. Enter at least the first eight characters in device search to select a unique match on the selected device. The picker shows each full key ID. If a prefix matches several records, check the full ID and choose the correct one, even if the volume and backup time are identical.
 - Opens the selected device directly in the Intune or Entra admin center.
 - Retrieves one selected LAPS password or BitLocker recovery key only after an explicit copy or reveal action.
 - Verifies the current Windows user before recovery access and uses a fresh Microsoft device-code verification when local verification is unavailable.
@@ -39,7 +39,7 @@ All screenshots, tests, and demo records use fictional `contoso` identities and 
 - `Microsoft.Graph.Authentication` 2.38.0 or later
 - A Microsoft Entra work or school account in the configured tenant
 
-Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.1`.
+Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.2`.
 
 ## Quick start
 
@@ -162,6 +162,8 @@ See the [Windows smoke-test checklist](docs/WINDOWS-SMOKE-TEST.md) for remaining
 The offline suite parses the PowerShell and WPF markup and validates data joining, authentication-context enforcement, secret decoding, portal-link validation, metadata-only inventory, clipboard protection, the no-console launcher, and key UI regressions. It also executes the production recovery operations with synthetic Graph responses and tests clipboard race/cleanup behavior with native-call shims. It does not connect to Microsoft Graph or overwrite your clipboard. Generated test files are placed in a unique system temporary directory and cleaned up on exit.
 
 Graph-response tests use fresh worker runspaces to verify collection validation, pagination, HTTP error status handling, and the UI's expired-sign-in and failed-refresh behavior. See the [November 4 review](docs/QC-2026-11-04.md) for the reproduced failures and validation limits.
+
+For a repeatable synthetic merge benchmark, see [Measuring inventory performance](CONTRIBUTING.md#measuring-inventory-performance).
 
 See the [September 2026 audit notes](docs/AUDIT-2026-09-05.md) for fixed issues, verification coverage, and remaining limits.
 

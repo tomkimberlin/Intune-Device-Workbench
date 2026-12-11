@@ -82,6 +82,11 @@ try {
         [pscustomobject]@{ Kind = 'VerificationCanceled' }
         return
     }
+    # The final WaitForExit can straddle the verification deadline.
+    if ($stopwatch.Elapsed.TotalSeconds -ge [double]$TimeoutSeconds) {
+        [pscustomobject]@{ Kind = 'VerificationError'; ErrorCode = 'VerificationTimedOut' }
+        return
+    }
     if ($process.ExitCode -eq 0 -and $childStatus -eq 'Verified' -and $deviceCodeObserved) {
         [pscustomobject]@{ Kind = 'MicrosoftVerificationResult' }
         return

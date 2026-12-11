@@ -44,9 +44,14 @@ $shellIdentityPath = Join-Path $appRoot 'assets\WindowsShellIdentity.cs'
 # Retain the installed shortcut identity and settings paths across the display-name change.
 $appUserModelId = 'M365Workbench.Desktop'
 
-if ($null -eq ('M365Workbench.WindowsShellIdentity' -as [type])) {
-    Add-Type -Path $shellIdentityPath
-}
+$helpers = @(
+    if (-not ('M365Workbench.InventoryValue' -as [type])) { Join-Path $appRoot 'Inventory.cs' }
+    if (-not ('M365Workbench.WindowsShellIdentity' -as [type])) { $shellIdentityPath }
+    if (-not ('M365Workbench.Security.SecureClipboard' -as [type])) { $secureClipboardPath }
+    if (-not ('M365Workbench.Security.WindowsHelloVerifier' -as [type])) { $windowsHelloPath }
+    if (-not ('M365Workbench.Security.WindowsSessionNotifications' -as [type])) { Join-Path $appRoot 'WindowsSessionNotifications.cs' }
+)
+if ($helpers.Count) { Add-Type -Path $helpers }
 [M365Workbench.WindowsShellIdentity]::SetCurrentProcessAppId($appUserModelId)
 
 Add-Type -AssemblyName PresentationFramework
@@ -103,16 +108,6 @@ if ($secretVerificationSeconds -lt 60 -or $secretVerificationSeconds -gt 3600) {
 Import-Module $coreModulePath -Force
 $settings.ClipboardClearSeconds = Get-WorkbenchTimeoutSeconds $settings 'ClipboardClearSeconds' 45
 $settings.RevealSeconds = Get-WorkbenchTimeoutSeconds $settings 'RevealSeconds' 20
-
-if ($null -eq ('M365Workbench.Security.SecureClipboard' -as [type])) {
-    Add-Type -Path $secureClipboardPath
-}
-if ($null -eq ('M365Workbench.Security.WindowsHelloVerifier' -as [type])) {
-    Add-Type -Path $windowsHelloPath
-}
-if ($null -eq ('M365Workbench.Security.WindowsSessionNotifications' -as [type])) {
-    Add-Type -Path (Join-Path $appRoot 'WindowsSessionNotifications.cs')
-}
 
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {
     if ($isPreview) { throw 'Preview rendering requires STA mode.' }
@@ -711,7 +706,8 @@ function Restore-SecretActionControls {
     $CopyRecoveryKeyButton.IsEnabled = $bitLockerAvailable
     $RevealRecoveryKeyButton.IsEnabled = $bitLockerAvailable
     $CopyRecoveryKeyButtonText.Text = 'Copy recovery key'
-    $BitLockerKeySelector.IsEnabled = $null -ne $selected -and [bool]$selected.BitLockerAvailable -and @($selected.BitLockerKeys).Count -gt 1
+    $BitLockerKeySelector.IsEnabled = $null -ne $selected -and [bool]$selected.BitLockerAvailable -and
+        (@($selected.BitLockerKeys).Count -gt 1 -or $null -eq $BitLockerKeySelector.SelectedItem)
     $RefreshButton.IsEnabled = -not $DemoMode
     $SignInButton.IsEnabled = $true
 }
@@ -1159,7 +1155,11 @@ function Update-BitLockerSelection {
     $selected = Get-SelectedDevice
     $selectedKey = $BitLockerKeySelector.SelectedItem
     if ($null -eq $selected -or $null -eq $selectedKey) {
-        $BitLockerVolumeText.Text = if ($BitLockerKeySelector.Items.Count) { 'Select a recovery key' } else { 'No recovery key backed up' }
+        $BitLockerVolumeText.Text = switch ($BitLockerKeySelector.Items.Count) {
+            0 { 'No recovery key backed up' }
+            1 { 'Select the new key' }
+            default { 'Select a recovery key' }
+        }
         $BitLockerKeyIdText.Text = ''
         $BitLockerKeyIdText.ToolTip = $null
         $BitLockerCreatedText.Text = [string][char]0x2014
@@ -1332,23 +1332,15 @@ function Update-FilteredCount {
 }
 
 function Get-DeviceFilter {
-    $query = $SearchBox.Text.Trim().ToLowerInvariant()
-    $readyOnly = $OnlyReadyCheckBox.IsChecked -eq $true
-    $entraOnly = $EntraOnlyCheckBox.IsChecked -eq $true
-    if (-not $readyOnly -and -not $entraOnly -and $query.Length -eq 0) { return $null }
-    return [Predicate[object]]{
-        param($item)
-        return $null -ne $item -and (-not $readyOnly -or $item.RecoveryAvailable) -and
-            (-not $entraOnly -or $item.IsEntraOnly) -and
-            ($query.Length -eq 0 -or ([string]$item.SearchText).Contains($query))
-    }.GetNewClosure()
+    return [M365Workbench.DeviceRow]::Filter($SearchBox.Text,
+        $OnlyReadyCheckBox.IsChecked -eq $true, $EntraOnlyCheckBox.IsChecked -eq $true)
 }
 
 function Sync-RecoveryKeySearch {
     # Search indexes key IDs as well as device metadata. The selected device
     # may not change, so SelectionChanged alone cannot select the matched key.
     $query = $SearchBox.Text.Trim()
-    if ($query -notmatch '^[a-f0-9]{8}[a-f0-9-]*$') { return }
+    if (-not [M365Workbench.DeviceRow]::IsKeyQuery($query)) { return }
     $match = $null
     foreach ($key in $BitLockerKeySelector.Items) {
         if (-not $key.Id.StartsWith($query, [StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -1382,43 +1374,18 @@ function Refresh-DeviceFilter {
     $DeviceGrid.CurrentItem = $DeviceGrid.SelectedItem
 }
 
-function Get-InventorySelectionId {
-    param([AllowNull()][object]$Device)
-    if ($null -eq $Device) { return $null }
-    foreach ($field in @('EntraDeviceId', 'IntuneDeviceId')) {
-        $property = $Device.PSObject.Properties[$field]
-        $id = [Guid]::Empty
-        if ($null -ne $property -and [Guid]::TryParse([string]$property.Value, [ref]$id) -and $id -ne [Guid]::Empty) {
-            return [pscustomobject]@{ Field=$field; Id=$id }
-        }
-    }
-    return $null
-}
-
 function Set-DeviceInventory {
-    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Devices)
+    param([Parameter(Mandatory)][AllowEmptyCollection()][M365Workbench.DeviceRow[]]$Devices)
 
-    $previousId = Get-InventorySelectionId (Get-SelectedDevice)
+    $previousDevice = Get-SelectedDevice
     $previousTab = $script:ActiveRecoveryTab
     $previousKeyId = if ($null -ne $BitLockerKeySelector.SelectedItem) { $BitLockerKeySelector.SelectedItem.Id }
     $sorts = @(if ($null -ne $script:DeviceView) { $script:DeviceView.SortDescriptions })
 
     # Each successful refresh replaces the entire snapshot.
     $script:AllDevices = $Devices
-    $script:InventoryCounts = @{ Laps=0; BitLocker=0; EntraOnly=0 }
-    $previousRow = $null
-    foreach ($device in $Devices) {
-        if ($device.LapsAvailable) { $script:InventoryCounts.Laps++ }
-        if ($device.BitLockerAvailable) { $script:InventoryCounts.BitLocker++ }
-        if ($device.IsEntraOnly) { $script:InventoryCounts.EntraOnly++ }
-        if ($null -ne $previousId -and $null -eq $previousRow) {
-            $property = $device.PSObject.Properties[$previousId.Field]
-            $id = [guid]::Empty
-            if ($null -ne $property -and [guid]::TryParse([string]$property.Value, [ref]$id) -and $id -eq $previousId.Id) {
-                $previousRow = $device
-            }
-        }
-    }
+    $script:InventoryCounts = [M365Workbench.InventorySummary]::new($Devices, $previousDevice)
+    $previousRow = $script:InventoryCounts.PreviousRow
 
     # Unchecking fires a synchronous event. Publish only the completed view.
     $script:DeviceView = $null
@@ -1441,19 +1408,34 @@ function Set-DeviceInventory {
     $DeviceGrid.SelectedItem = $selection
     $DeviceGrid.CurrentItem = $selection
     foreach ($column in $DeviceGrid.Columns) {
-        $sort = $sorts | Where-Object PropertyName -eq $column.SortMemberPath | Select-Object -First 1
-        $column.SortDirection = if ($null -ne $sort) { $sort.Direction }
-    }
-    if ($restoreSelection -and $previousKeyId) {
-        foreach ($key in $BitLockerKeySelector.Items) {
-            if ($key.Id -eq $previousKeyId) { $BitLockerKeySelector.SelectedItem = $key; break }
+        $column.SortDirection = $null
+        foreach ($sort in $sorts) {
+            if ($column.SortMemberPath -eq $sort.PropertyName) {
+                $column.SortDirection = $sort.Direction
+                break
+            }
         }
     }
-    # SelectionChanged already applied the search to the new row. Preserve a
-    # later manual choice on refresh when that recovery method still exists.
-    if ($restoreSelection -and $previousTab -ne $script:ActiveRecoveryTab -and
-        (($previousTab -eq 'LAPS' -and $selection.LapsAvailable) -or
-         ($previousTab -eq 'BitLocker' -and $selection.BitLockerAvailable))) {
+    if ($restoreSelection -and $BitLockerKeySelector.Items.Count) {
+        # An automatically selected prefix can become ambiguous on refresh.
+        # Keep an explicit choice only if the prior row also had that choice.
+        if ($previousKeyId -and $null -eq $BitLockerKeySelector.SelectedItem) {
+            $query = $SearchBox.Text.Trim()
+            $priorMatches = @($previousDevice.BitLockerKeys | Where-Object { $_.Id.StartsWith($query, [StringComparison]::OrdinalIgnoreCase) })
+            if ($priorMatches.Count -lt 2) { $previousKeyId = $null }
+        }
+        $restoreKey = $null
+        foreach ($key in $BitLockerKeySelector.Items) {
+            if ($key.Id -eq $previousKeyId) { $restoreKey = $key; break }
+        }
+        # A different key may share the same short ID. If the old key went
+        # away, require a choice even after a refresh with no keys.
+        $BitLockerKeySelector.SelectedItem = $restoreKey
+        if ($null -eq $restoreKey) { $BitLockerKeySelector.IsEnabled = $true }
+    }
+    # An automatic refresh must not redirect the copy shortcut to a different
+    # recovery method when the previous backup disappears on the same device.
+    if ($restoreSelection -and $previousTab -ne $script:ActiveRecoveryTab) {
         Set-RecoveryTab -Tab $previousTab
     }
     Update-FilteredCount
@@ -1684,15 +1666,66 @@ function Invoke-BitLockerAction {
 }
 
 function Get-OperationResultObject {
-    param([Parameter(Mandatory)][object]$Operation)
+    param([Parameter(Mandatory)][object]$Operation, [AllowNull()]$WorkerError)
 
-    $result = $null
+    # A prompt can precede the result. Only one terminal response is valid,
+    # and an exception after output still invalidates the whole operation.
+    $results = [Collections.Generic.List[object]]::new()
     foreach ($item in @($Operation.Output)) {
-        if ($null -ne $item -and $null -ne $item.PSObject.Properties['Kind']) {
-            $result = $item
+        if ($null -ne $item -and $null -ne $item.PSObject.Properties['Kind']) { $results.Add($item) }
+    }
+    $workerErrors = @(
+        if ($null -ne $WorkerError) { $WorkerError }
+        if ($script:GraphPowerShell -is [PowerShell]) { $script:GraphPowerShell.Streams.Error }
+    )
+    foreach ($failure in $workerErrors) {
+        $cause = $failure.Exception.GetBaseException()
+        # A completed request may already have timed out before Cancel reached
+        # the UI. Only a stop we actually issued can explain a canceled worker.
+        if ($Operation.CancellationRequested -and $null -ne $Operation.StopAsyncResult -and
+            ($cause -is [Management.Automation.PipelineStoppedException] -or
+             $cause.GetType() -eq [OperationCanceledException])) { continue }
+        $results.Add((ConvertTo-GraphOperationError -ErrorRecord $failure))
+    }
+    if ($results.Count -eq 1 -and $results[0].Kind -ne 'Error') { return $results[0] }
+    if ($results.Count -eq 0) {
+        if ($Operation.CancellationRequested) {
+            return [pscustomobject]@{ Kind = if ($Operation.Name -eq 'Inventory') { 'InventoryCanceled' } else { 'RecoveryCanceled' } }
+        }
+        return [pscustomobject]@{ Kind='Error'; ErrorCode='OperationFailed'; Message='The background operation did not return a result.'; StatusCode=$null }
+    }
+
+    # Clear discarded values before inspecting even a partial error record.
+    foreach ($result in $results) {
+        foreach ($field in @('Password','RecoveryKey')) {
+            $property = $result.PSObject.Properties[$field]
+            if ($null -ne $property -and $property.IsSettable) { $property.Value = $null }
         }
     }
-    return $result
+
+    $errorResult = $null
+    $priority = -2
+    foreach ($result in $results) {
+        if ($result.Kind -ne 'Error') { continue }
+        $fields = $result.PSObject.Properties
+        $status = 0
+        $entry = [pscustomobject]@{
+            Kind = 'Error'
+            ErrorCode = [string]$fields['ErrorCode']?.Value
+            Message = [string]$fields['Message']?.Value
+            StatusCode = if ([int]::TryParse([string]$fields['StatusCode']?.Value, [ref]$status) -and
+                $status -ge 100 -and $status -le 599) { $status }
+            Stage = [string]$fields['Stage']?.Value
+        }
+        $category = Get-GraphFailureCategory -ErrorCode $entry.ErrorCode -Message $entry.Message -StatusCode $entry.StatusCode
+        $rank = [array]::IndexOf(@('Service','Timeout','Connectivity','Authentication'), $category)
+        if ($rank -gt $priority) {
+            $priority = $rank
+            $errorResult = $entry
+        }
+    }
+    if ($null -ne $errorResult) { return $errorResult }
+    return [pscustomobject]@{ Kind='Error'; ErrorCode='UnexpectedOperationResult'; Message='The background operation returned multiple results.'; StatusCode=$null }
 }
 
 function Complete-GraphOperation {
@@ -1708,23 +1741,7 @@ function Complete-GraphOperation {
     }
 
     $operationName = [string]$Operation.Name
-    $result = Get-OperationResultObject -Operation $Operation
-    if ($null -eq $result) {
-        if ($null -ne $script:GraphPowerShell -and $script:GraphPowerShell.Streams.Error.Count -gt 0) {
-            $workerError = $script:GraphPowerShell.Streams.Error[0]
-        }
-        if ($Operation.CancellationRequested -and ($null -eq $workerError -or
-            $workerError.Exception.GetBaseException() -is [Management.Automation.PipelineStoppedException])) {
-            $result = [pscustomobject]@{ Kind = if ($operationName -eq 'Inventory') { 'InventoryCanceled' } else { 'RecoveryCanceled' } }
-        }
-        elseif ($null -ne $workerError) {
-            $result = ConvertTo-GraphOperationError -ErrorRecord $workerError
-        }
-        else {
-            $result = [pscustomobject]@{ Kind = 'Error'; ErrorCode = 'OperationFailed'; Message = 'The background operation did not return a result.'; StatusCode = $null }
-        }
-    }
-
+    $result = Get-OperationResultObject -Operation $Operation -WorkerError $workerError
     $expectedKind = switch ($operationName) {
         'Authenticate' { 'AuthResult' }
         'Inventory' { 'InventoryResult'; if ($Operation.CancellationRequested) { 'InventoryCanceled' } }

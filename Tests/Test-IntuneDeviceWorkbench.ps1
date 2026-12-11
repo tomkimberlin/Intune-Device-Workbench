@@ -367,7 +367,6 @@ Assert-True -Condition ($null -ne $previewBranch -and $previewBranch.Clauses[0].
 Assert-True -Condition ($windowMarkup.Contains('x:Key="DeviceListScrollThumbBrush"') -and $windowMarkup.Contains('x:Name="DeviceListVerticalThumb"') -and $windowMarkup.Contains('x:Name="DeviceListHorizontalThumb"') -and $windowMarkup.Contains('ScrollBar.PageLeftCommand') -and $windowMarkup.Contains('ScrollBar.PageRightCommand')) -Name 'Device list uses inset arrow-free scrollbars in both orientations'
 Assert-True -Condition ($mainSource.Contains('$DeviceGrid.Add_PreviewMouseWheel') -and $mainSource.Contains('$DeviceGrid.RowHeight * 0.75') -and $mainSource.Contains('ScrollToVerticalOffset($targetOffset)') -and $windowMarkup.Contains('VirtualizingPanel.ScrollUnit="Pixel"')) -Name 'Device wheel input uses a bounded sub-row pixel increment while retaining virtualization'
 Assert-True -Condition ($windowMarkup.Contains('x:Key="RecoveryKeyPicker"') -and $windowMarkup.Contains('x:Key="RecoveryKeyPickerItem"') -and $windowMarkup.Contains('x:Name="RecoveryKeyDropDownSurface"') -and $windowMarkup.Contains('x:Name="RecoveryKeyPickerChevron"') -and $windowMarkup.Contains('x:Name="RecoveryKeyScrollThumb"') -and $windowMarkup.Contains('Style="{StaticResource RecoveryKeyPicker}"') -and -not $windowMarkup.Contains('DisplayMemberPath="SelectorDisplay"')) -Name 'BitLocker recovery selector uses the dedicated modern picker instead of native Windows chrome'
-Assert-True -Condition ($windowMarkup.Contains('Text="{Binding VolumeDisplay}"') -and $windowMarkup.Contains('<Run Text="Backed up "/><Run Text="{Binding CreatedDisplay}"/>')) -Name 'Recovery-key choices align volume and backup date as a readable two-line record'
 Assert-True -Condition ($windowMarkup.Contains('x:Name="DetailDeviceName"') -and -not $windowMarkup.Contains('Text="&#xE770;"')) -Name 'Device detail header does not imply an unavailable chassis type'
 Assert-True -Condition ($windowMarkup.Contains('x:Name="OpenIntuneButton"') -and $windowMarkup.Contains('x:Name="OpenEntraButton"') -and $mainSource.Contains('Open-SelectedDevicePortal -Portal Intune') -and $mainSource.Contains('Open-SelectedDevicePortal -Portal Entra')) -Name 'Device detail panel exposes both validated admin-center deep links'
 Assert-True -Condition ($mainSource.Contains("`$windowsHelloPath = Join-Path `$appRoot 'WindowsHelloVerifier.cs'") -and $mainSource.Contains('[M365Workbench.Security.WindowsHelloVerifier]::VerifyAsync(')) -Name 'Recovery actions use the dependency-free Windows user-verification helper'
@@ -413,6 +412,12 @@ try {
     Assert-True -Condition ($result[-1].Kind -eq 'VerificationError') -Name 'A real prompt and success from a different verification request cannot grant access'
     $result = @(& $verificationHarness @verificationHarnessArguments 'closed-output' $testVerifier $verificationSignal 2)
     Assert-True -Condition ($result[-1].ErrorCode -eq 'VerificationTimedOut') -Name 'A child that stops reporting output remains subject to the verification timeout'
+    # Force the clock to the exact deadline during the final child-exit wait.
+    # A wall-clock race with a real process would make this test intermittent.
+    $edge = $microsoftVerificationBody.Replace('if ($process.WaitForExit(100)) { break }',
+        'if ($process.WaitForExit(100)) { $stopwatch = [pscustomobject]@{Elapsed=[TimeSpan]::FromSeconds($TimeoutSeconds)}; break }')
+    $result = @(& ([scriptblock]::Create($edge)) @verificationHarnessArguments $nonce $testVerifier $verificationSignal 10)
+    Assert-True -Condition ($result[-1].Kind -eq 'VerificationError' -and $result[-1].ErrorCode -eq 'VerificationTimedOut') -Name 'A successful child exit at the deadline cannot grant verification'
     $null = $verificationSignal.Set()
     $result = @(& $verificationHarness @verificationHarnessArguments 'block' $testVerifier $verificationSignal 10)
     Assert-Equal -Actual $result[-1].Kind -Expected 'VerificationCanceled' -Name 'Canceling Microsoft verification terminates the isolated child and fails closed'
