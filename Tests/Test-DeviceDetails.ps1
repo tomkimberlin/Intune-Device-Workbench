@@ -99,6 +99,7 @@ $script:RevealedSecretKind = $null
     Assert-True -Condition ($script:ClipboardKind -eq 'LAPS' -and $script:ClipboardClearAt -eq $script:DetailsClock.AddSeconds(1) -and [M365Workbench.TestDoubles.SecureClipboard]::LastText -eq 'SYNTHETIC-OLD-SECRET' -and $script:DetailsToast -eq 'Error') -Name 'Failed details copy preserves the previous secret deadline and ownership for retry'
     $null=[M365Workbench.TestDoubles.SecureClipboard]::ClearIfUnchanged()
 
+    $script:IsSignedIn=$true
     foreach ($block in @('Credential','BitLockerKey','Inventory','Pending','LocalVerification','NoSelection')) {
         $selected=$device
         $script:CurrentOperation=$null; $script:PendingSecretRequest=$null; $script:LocalVerificationTask=$null
@@ -113,6 +114,11 @@ $script:RevealedSecretKind = $null
         Assert-Equal -Actual ([M365Workbench.TestDoubles.SecureClipboard]::EmptyCount) -Expected $before -Name "Username copy cannot compete with $block or copy a previous selection"
     }
     $selected=$device; $script:CurrentOperation=$null; $script:PendingSecretRequest=$null; $script:LocalVerificationTask=$null
+    $script:IsSignedIn=$false
+    $before=[M365Workbench.TestDoubles.SecureClipboard]::EmptyCount
+    & $accountCopy
+    Assert-Equal -Actual ([M365Workbench.TestDoubles.SecureClipboard]::EmptyCount) -Expected $before -Name 'A late username click after disconnect cannot replace the clipboard'
+    $script:IsSignedIn=$true
     & $accountCopy
     Assert-True -Condition ([M365Workbench.TestDoubles.SecureClipboard]::LastText -eq 'DemoLapsAdmin' -and $script:ClipboardKind -eq 'Account' -and $script:ClipboardClearAt -eq $script:DetailsClock.AddSeconds(20)) -Name 'Username copy works again after pending work ends and keeps its own protected-clipboard deadline'
     Copy-SelectedDeviceDetails

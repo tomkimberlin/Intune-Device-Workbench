@@ -23,7 +23,7 @@ I built Intune Device Workbench because I find Intune slow, and navigating from 
 - Identifies Entra-only records without assuming they are stale or safe to delete. **Recovery only** means backup metadata was returned without a matching Intune or Entra device in this snapshot. These rows stay out of the Entra-only filter.
 - Shows device, management, compliance, encryption, sync, and approximate Entra activity details, with a compact compliance badge beside the selected device name.
 - Copies the selected device name, actual primary user/UPN, serial number, and OS for a support ticket, without recovery secrets.
-- Keeps your sort order on refresh. If the selected device is still in the filtered results, Workbench keeps it and its active recovery tab. If a selected key disappears on that device, choose a replacement before copying or revealing it. Canceling a refresh keeps the last complete inventory.
+- Keeps your sort order on refresh. If the selected device is still in the filtered results, Workbench keeps it and its active recovery tab. If a selected key disappears on that device, choose a replacement before copying or revealing it. This also applies when refresh finishes while you are typing a key prefix. Canceling a refresh keeps the last complete inventory.
 - Searches by BitLocker key ID. Enter at least the first eight characters in device search to select a unique match on the selected device. The picker shows each full key ID. If a prefix matches several records, check the full ID and choose the correct one, even if the volume and backup time are identical.
 - Opens the selected device directly in the Intune or Entra admin center.
 - Retrieves one selected LAPS password or BitLocker recovery key only after an explicit copy or reveal action.
@@ -39,7 +39,7 @@ All screenshots, tests, and demo records use fictional `contoso` identities and 
 - `Microsoft.Graph.Authentication` 2.38.0 or later
 - A Microsoft Entra work or school account in the configured tenant
 
-Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.2`.
+Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.3`.
 
 ## Quick start
 
@@ -137,6 +137,7 @@ Intune Device Workbench handles privileged recovery material, so its recovery fl
 - Inventory refreshes request metadata only, never LAPS passwords or BitLocker key values.
 - A secret is fetched only for the selected device and only after **Copy** or **Reveal briefly**.
 - Both newly fetched and briefly cached recovery values pass through the same user-verification gate.
+- Hiding a password leaves the administrator username available for the selected device. Workbench clears it when you change devices, reconnect, lose the verified connection, or lock or disconnect your Windows session.
 - Local verification is revoked when its fixed timer expires, when Windows locks or disconnects the session, and when the app closes.
 - The Microsoft fallback runs in a separate process-scoped Graph session, validates the configured tenant and account, requires a newly observed device code, and returns no token to the app.
 - Secrets are not intentionally written to files, logs, or PowerShell history.
@@ -149,7 +150,8 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability. Never put production t
 
 ## Keyboard shortcuts
 
-- `Ctrl + F` focuses device search.
+- `Ctrl + F` focuses device search. A key ID search on the same device scrolls the matching ID or the key picker into view.
+- Windows UI Automation identifies the active recovery tab and the direction of each sorted column.
 - `Ctrl + Shift + C` requests a copy from the active LAPS or BitLocker tab. Wait for search results to settle and close the key picker first. Check the selected device and key before copying.
 - Use **Copy details** for a support ticket. The grid disables its built-in row copy so that ticket data follows the same protected clipboard path.
 - `F5` refreshes inventory.
