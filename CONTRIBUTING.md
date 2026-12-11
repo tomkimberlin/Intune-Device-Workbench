@@ -30,6 +30,12 @@ Edit `assets/WorkbenchWindow.xaml` for window layout changes. Workbench and the 
 
 The scripts in `Operations/` handle Microsoft sign-in, inventory and recovery requests. The window runs them in the background. The offline tests call the same scripts with synthetic responses.
 
+## Checking the optional helper build
+
+The release ships source. Keep the generated DLL out of Git. The Windows suite builds twice in a disposable directory on PowerShell 7.6 with .NET 10, checks identical bytes and verifies all five types in a fresh off-screen demo process. The same test covers changed source, altered and truncated assemblies, missing files and partial hosts. On other supported runtimes the tests check the source fallback.
+
+When changing the helpers, review all five sources and their order. Normalize CRLF to LF, join the texts with a NUL separator and hash their UTF-8 bytes with SHA-256. The source pin lives in `Import-PrebuiltHelpers`. Reproduce the DLL digest with the bundled compiler in clean environments before updating the binary pins in the loader and builder. Do not authorize a digest supplied alongside a downloaded DLL. Run the Windows tests again and check that the verified branch executed.
+
 ## Measuring inventory performance
 
 Run the optional benchmark in a fresh PowerShell process. It builds synthetic metadata for 2,000 devices with an assignment, Entra record, LAPS backup and BitLocker record for each one.
