@@ -40,7 +40,7 @@ All screenshots, tests, and demo records use fictional `contoso` identities and 
 - `Microsoft.Graph.Authentication` 2.38.0 or later
 - A Microsoft Entra work or school account in the configured tenant
 
-Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.5`.
+Both the standard PowerShell installer and Microsoft Store installation are supported. The launcher also checks absolute directories on `PATH`. The window title identifies the current build as `2026.12.11.6`.
 
 ## Quick start
 
@@ -90,6 +90,20 @@ These settings control that behavior:
 | `SecretVerificationSeconds` | `600` | Fixed verification window, from 60 to 3600 seconds. It does not slide with continued use. |
 
 `Required` disables the Microsoft fallback and permits recovery only after local Windows verification. `Disabled` is an explicit administrative opt-out. Windows 10 remains supported through feature detection and the Microsoft fallback when the desktop Windows verification interface is unavailable.
+
+### Optional faster startup on PowerShell 7.6
+
+From the checkout you launch, run this once with PowerShell 7.6 on Windows and .NET 10.
+
+```powershell
+pwsh.exe -NoLogo -NoProfile -File .\assets\Build-Helpers.ps1
+```
+
+This offline step builds the five C# helpers with the compiler included in PowerShell. It writes only the generated `artifacts\Workbench.Helpers.dll` in that checkout. No SDK, download, sign-in or shortcut update is needed. Normal launches never create the file.
+
+Workbench checks the runtime, all five sources and the exact DLL bytes before loading them. A missing, unreadable, stale or different build falls back to compiling from source. Other supported PowerShell versions continue to compile from source. If the builder reports an unrecognized compiler output, keep using the normal launch path.
+
+After updating the checkout, rerun the command if the helpers changed. To return to source compilation, remove just the generated DLL. The optimization keeps no process, sign-in or recovery data alive.
 
 ## Display and text size
 

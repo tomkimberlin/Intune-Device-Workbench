@@ -51,7 +51,39 @@ $helpers = @(
     if (-not ('M365Workbench.Security.WindowsHelloVerifier' -as [type])) { $windowsHelloPath }
     if (-not ('M365Workbench.Security.WindowsSessionNotifications' -as [type])) { Join-Path $appRoot 'WindowsSessionNotifications.cs' }
 )
-if ($helpers.Count) { Add-Type -Path $helpers }
+function Import-PrebuiltHelpers {
+    param([string[]]$Sources)
+
+    # A complete set only. Keep partial or reused hosts on the Add-Type path.
+    if ($Sources.Count -ne 5 -or $PSVersionTable.PSVersion.Major -ne 7 -or
+        $PSVersionTable.PSVersion.Minor -ne 6 -or [Environment]::Version.Major -ne 10) { return $false }
+
+    try {
+        $path = Join-Path $appRoot 'artifacts/Workbench.Helpers.dll'
+        if (-not [IO.File]::Exists($path)) { return $false }
+        $text = foreach ($file in $Sources) { [IO.File]::ReadAllText($file).Replace("`r`n", "`n") }
+        $sourceHash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($text -join [char]0)))
+        if ([Convert]::ToHexString($sourceHash) -cne '32D1B6D9E02725D29058B28FA68E402D87CE9D103E8D63C32767803C1D11CBDD') { return $false }
+
+        # Verify and load the same bounded bytes, never reopen a checked path.
+        $stream = [IO.File]::OpenRead($path)
+        try {
+            if ($stream.Length -gt 1MB) { return $false }
+            $bytes = [byte[]]::new($stream.Length)
+            $stream.ReadExactly($bytes, 0, $bytes.Length)
+        }
+        finally { $stream.Dispose() }
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+        if ($digest -cne 'F4229DD9DDBE05EAEE7A3BC572B8C3846932CC192A698B8D6C6FAE0A2771F604') { return $false }
+        $image = [IO.MemoryStream]::new($bytes, $false)
+        try { $null = [Runtime.Loader.AssemblyLoadContext]::Default.LoadFromStream($image) }
+        finally { $image.Dispose() }
+        return $true
+    }
+    catch { return $false }
+}
+
+if ($helpers.Count -and -not (Import-PrebuiltHelpers -Sources $helpers)) { Add-Type -Path $helpers }
 [M365Workbench.WindowsShellIdentity]::SetCurrentProcessAppId($appUserModelId)
 
 Add-Type -AssemblyName PresentationFramework
