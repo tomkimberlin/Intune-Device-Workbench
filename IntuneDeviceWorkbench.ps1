@@ -182,7 +182,7 @@ $controlNames = @(
     'HeaderComplianceBadge', 'HeaderComplianceText', 'CopyDeviceDetailsButton',
     'DetailPrimaryUser', 'DetailUserPrincipalName', 'OpenIntuneButton', 'OpenEntraButton', 'EntraOnlyNotice', 'UnmanagedHeading', 'UnmanagedDescription',
     'LapsTabButton', 'BitLockerTabButton', 'LapsRecoveryPanel',
-    'BitLockerRecoveryPanel', 'AccountNameText', 'PasswordText',
+    'BitLockerRecoveryPanel', 'AccountNameText', 'PasswordText', 'HideSecretButton',
     'PasswordStatusDot', 'PasswordCountdownText', 'CopyPasswordButton', 'CopyPasswordButtonText',
     'RevealPasswordButton', 'CopyAccountButton', 'DetailModel', 'DetailLastSync',
     'DetailBackupDate', 'DetailRefreshDate', 'BitLockerKeySelector', 'BitLockerVolumeText', 'BitLockerKeyIdText', 'BitLockerKeyText',
@@ -373,6 +373,7 @@ function Clear-SecretDisplay {
 
     $script:CurrentCredential = $null
     $script:CredentialExpiresAt = [DateTimeOffset]::MinValue
+    $PasswordText.Visibility = 'Collapsed'
     $PasswordText.Text = '••••••••••••••••'
     $CopyPasswordButtonText.Text = 'Copy password'
     if (-not $PreservePasswordStatus) {
@@ -388,6 +389,7 @@ function Clear-SecretDisplay {
     }
     $script:CurrentBitLockerKey = $null
     $script:BitLockerExpiresAt = [DateTimeOffset]::MinValue
+    $BitLockerKeyText.Visibility = 'Collapsed'
     $BitLockerKeyText.Text = '••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••'
     $CopyRecoveryKeyButtonText.Text = 'Copy recovery key'
     if (-not $PreserveBitLockerStatus) {
@@ -1372,28 +1374,15 @@ function Refresh-DeviceFilter {
     if ($null -eq $script:DeviceView) { return }
     $script:DeviceView.Filter = Get-DeviceFilter
     Update-FilteredCount
-    if ($script:DeviceView.IsEmpty) {
-        $DeviceGrid.SelectedItem = $null
-        Update-DetailPanel
-    }
-    elseif ($null -eq $DeviceGrid.SelectedItem -or -not $script:DeviceView.Contains($DeviceGrid.SelectedItem)) {
-        $DeviceGrid.SelectedItem = $script:DeviceView.GetItemAt(0)
-        $DeviceGrid.ScrollIntoView($DeviceGrid.SelectedItem)
-    }
-    # SelectedItem alone can leave CurrentCell on a filtered-out row. That
-    # stale row becomes the keyboard target again when the search is cleared.
+    # The grid drops a filtered-out selection. Do not move the keyboard
+    # cursor or recovery actions to the row that took its place.
     $DeviceGrid.CurrentItem = $DeviceGrid.SelectedItem
 }
 
 function Complete-DeviceSearch {
     $searchDebounceTimer.Stop()
-    $previous = $DeviceGrid.SelectedItem
     Refresh-DeviceFilter
-    # A changed row already synchronized its key and showed the new device
-    # identity. For a match on this row, bring the identifier or picker into view.
-    if ($null -ne $previous -and $previous -eq $DeviceGrid.SelectedItem) {
-        Sync-RecoveryKeySearch -ShowMatch
-    }
+    if ($null -ne $DeviceGrid.SelectedItem) { Sync-RecoveryKeySearch -ShowMatch }
     $DetailPanel.IsEnabled = $true
 }
 
@@ -1420,8 +1409,10 @@ function Set-DeviceInventory {
     }
     $view = [Windows.Data.ListCollectionView]::new($Devices)
     $view.Filter = Get-DeviceFilter
-    $restoreSelection = $null -ne $previousRow -and $view.Contains($previousRow)
-    if ($restoreSelection) { $null = $view.MoveCurrentTo($previousRow) }
+    # A snapshot may retain the same visible identity, never choose another.
+    # Keep collection currency off the first row when there is no selection.
+    $selection = if ($null -ne $previousRow -and $view.Contains($previousRow)) { $previousRow }
+    $null = $view.MoveCurrentTo($selection)
     $script:DeviceView = $view
     $DeviceGrid.ItemsSource = $view
     # DataGrid clears sort descriptions when it receives a new source.
@@ -1430,7 +1421,6 @@ function Set-DeviceInventory {
         try { foreach ($sort in $sorts) { $view.SortDescriptions.Add($sort) } }
         finally { $defer.Dispose() }
     }
-    $selection = if ($restoreSelection) { $previousRow } elseif (-not $view.IsEmpty) { $view.GetItemAt(0) }
     $DeviceGrid.SelectedItem = $selection
     $DeviceGrid.CurrentItem = $selection
     foreach ($column in $DeviceGrid.Columns) {
@@ -1442,7 +1432,7 @@ function Set-DeviceInventory {
             }
         }
     }
-    if ($restoreSelection -and $BitLockerKeySelector.Items.Count) {
+    if ($null -ne $selection -and $BitLockerKeySelector.Items.Count) {
         # An automatically selected prefix can become ambiguous on refresh.
         # Keep an explicit choice only if the prior row also had that choice.
         if ($previousKeyId -and $null -eq $BitLockerKeySelector.SelectedItem) {
@@ -1461,7 +1451,7 @@ function Set-DeviceInventory {
     }
     # An automatic refresh must not redirect the copy shortcut to a different
     # recovery method when the previous backup disappears on the same device.
-    if ($restoreSelection -and $previousTab -ne $script:ActiveRecoveryTab) {
+    if ($null -ne $selection -and $previousTab -ne $script:ActiveRecoveryTab) {
         Set-RecoveryTab -Tab $previousTab
     }
     Update-FilteredCount
@@ -1509,6 +1499,8 @@ function Complete-CredentialAction {
     else {
         $script:RevealedSecretKind = 'LAPS'
         $PasswordText.Text = [string]$Credential.Password
+        $PasswordText.Visibility = 'Visible'
+        $PasswordText.BringIntoView([Windows.Rect]::new(0,0,1,1))
         $RevealPasswordButton.Content = 'Hide now'
         Set-PasswordStatus -Message "Hides automatically in $($settings.RevealSeconds) seconds" -DotColor '#2563EB' -TextColor '#1D4ED8'
     }
@@ -1616,6 +1608,8 @@ function Complete-BitLockerAction {
     else {
         $script:RevealedSecretKind = 'BitLocker'
         $BitLockerKeyText.Text = [string]$KeyResult.RecoveryKey
+        $BitLockerKeyText.Visibility = 'Visible'
+        $BitLockerKeyText.BringIntoView([Windows.Rect]::new(0,0,1,1))
         $RevealRecoveryKeyButton.Content = 'Hide now'
         Set-BitLockerStatus -Message "Hides automatically in $($settings.RevealSeconds) seconds" -DotColor '#2563EB' -TextColor '#1D4ED8'
     }
@@ -2118,6 +2112,21 @@ $SearchBox.Add_TextChanged({
     $DetailPanel.IsEnabled = $false
     $searchDebounceTimer.Start()
 })
+$SearchBox.Add_PreviewKeyDown({
+    param($sender, $eventArgs)
+    if ($eventArgs.Key -ne [Windows.Input.Key]::Enter -or
+        $eventArgs.KeyboardDevice.Modifiers -ne [Windows.Input.ModifierKeys]::None) { return }
+    $eventArgs.Handled = $true
+    # A held key must not choose a different device after a refresh.
+    if ($eventArgs.IsRepeat) { return }
+    if ($searchDebounceTimer.IsEnabled) { Complete-DeviceSearch }
+    if ($null -ne $script:DeviceView -and $script:DeviceView.Count -eq 1 -and
+        -not [string]::IsNullOrWhiteSpace($SearchBox.Text)) {
+        $DeviceGrid.SelectedItem = $script:DeviceView.GetItemAt(0)
+        $DeviceGrid.CurrentItem = $DeviceGrid.SelectedItem
+        $DeviceGrid.ScrollIntoView($DeviceGrid.SelectedItem)
+    }
+})
 $SearchBox.Add_GotKeyboardFocus({ $SearchHint.Visibility = 'Collapsed' })
 $SearchBox.Add_LostKeyboardFocus({
     if ([string]::IsNullOrEmpty($SearchBox.Text)) {
@@ -2190,6 +2199,13 @@ $BitLockerKeySelector.Add_SelectionChanged({
         Clear-SecretDisplay
         Update-BitLockerSelection
     }
+})
+$HideSecretButton.Add_Click({
+    $kind = $script:RevealedSecretKind
+    Cancel-PendingRecoveryAction
+    Clear-SecretDisplay
+    $null = Update-ClipboardStatusForSelection
+    if ($kind) { Set-RecoveryActionFocus -Kind $kind -Action Reveal }
 })
 $CopyPasswordButton.Add_Click({ Invoke-CredentialAction -Action 'Copy' })
 $RevealPasswordButton.Add_Click({ Invoke-CredentialAction -Action 'Reveal' })
@@ -2264,15 +2280,8 @@ $window.Add_PreviewKeyDown({
     elseif ($eventArgs.Key -eq [System.Windows.Input.Key]::Escape) {
         Cancel-PendingRecoveryAction
         if ($null -ne $script:RevealedSecretKind) {
-            $selected = Get-SelectedDevice
-            $preserveLapsStatus = $script:ClipboardKind -eq 'LAPS' -and $null -ne $selected -and
-                [string]::Equals([string]$selected.EntraDeviceId, [string]$script:ClipboardDeviceId, [StringComparison]::OrdinalIgnoreCase) -and
-                $script:ClipboardClearAt -gt (Get-SensitiveClockNow)
-            $preserveBitLockerStatus = $script:ClipboardKind -eq 'BitLocker' -and $null -ne $selected -and
-                [string]::Equals([string]$selected.EntraDeviceId, [string]$script:ClipboardDeviceId, [StringComparison]::OrdinalIgnoreCase) -and
-                $script:ClipboardClearAt -gt (Get-SensitiveClockNow)
-            Clear-SecretDisplay -PreservePasswordStatus:$preserveLapsStatus -PreserveBitLockerStatus:$preserveBitLockerStatus
-            if ($preserveLapsStatus -or $preserveBitLockerStatus) { $null = Update-ClipboardStatusForSelection }
+            Clear-SecretDisplay
+            $null = Update-ClipboardStatusForSelection
         }
         # The ComboBox still needs Escape to dismiss an open drop-down.
         $eventArgs.Handled = -not $BitLockerKeySelector.IsDropDownOpen
@@ -2372,6 +2381,9 @@ function Initialize-Workspace {
     if ($DemoMode) {
         Set-AuthenticationDisplay -SignedIn $true -Text 'Demo data'
         Set-DeviceInventory -Devices (Get-DemoInventory)
+        # The walkthrough and previews start on a known fictional device.
+        $DeviceGrid.SelectedIndex = 0
+        $DeviceGrid.CurrentItem = $DeviceGrid.SelectedItem
         Set-AppStatus -Message 'Demo mode — no tenant connection'
         $SignInButton.Visibility = 'Collapsed'
         $RefreshButton.IsEnabled = $false

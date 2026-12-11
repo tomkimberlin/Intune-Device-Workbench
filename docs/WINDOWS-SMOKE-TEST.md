@@ -18,9 +18,14 @@ The detail name should wrap instead of requiring a hover. LAPS backup metadata
 and BitLocker key counts appear on their tabs; neither implies that a secret
 was read. Run the offline layout suite above for the shared-prefix name fixtures.
 
+At minimum width and height, reveal the fictional demo password and then a
+demo BitLocker key. Check the value and countdown at the top while scrolling
+the details. Try **Hide now**, **Esc** and automatic expiry separately. In
+each case the value should disappear and the normal heading should return.
+
 ## Search and keyboard checks
 
-- In demo mode, select **DEMO-DEVICE-BRAVO**, then press **Ctrl+F** and search for **ALPHA**. Until filtering finishes the details panel should be disabled. Confirm the selected row, keyboard navigation and details all refer to **DEMO-DEVICE-ALPHA**. Clear the search and check that keyboard navigation continues from the selected row.
+- In demo mode, select **DEMO-DEVICE-BRAVO**, press **Ctrl+F** and search for **ALPHA**. The details should be disabled while filtering. Once the old selection disappears, confirm that no row is selected and no recovery action is enabled. Press **Enter** to select the sole result. Check the name and full Entra device ID in the details. Clear the search and check that keyboard navigation continues from **DEMO-DEVICE-ALPHA**.
 - Search for `A1111111`. The two demo key IDs share that prefix. Confirm that copy and reveal are disabled until you choose a record. Check that searching for `a1111111-1111-4111-8111-111111111111` selects that exact key. Both admin portal buttons should stay disabled throughout demo mode.
 - Search for an absent device. Confirm that no previous username, key choices or enabled recovery actions remain. Clear the search and confirm the details start at the top when you change computers.
 - Open the BitLocker key picker, use the arrow keys, and press **Esc**. Confirm the list closes. Check Tab and Shift+Tab navigation, the visible focus indicator and both recovery tabs at the smallest supported window size.
