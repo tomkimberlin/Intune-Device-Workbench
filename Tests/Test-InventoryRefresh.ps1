@@ -14,6 +14,7 @@
     $DeviceGrid.CanUserAddRows = $false
     $BitLockerKeySelector = [System.Windows.Controls.ComboBox]::new()
     $SearchBox = [System.Windows.Controls.TextBox]::new()
+    $searchDebounceTimer = [Windows.Threading.DispatcherTimer]::new()
     $OnlyReadyCheckBox = [System.Windows.Controls.CheckBox]::new()
     $EntraOnlyCheckBox = [System.Windows.Controls.CheckBox]::new()
     $DeviceCountText = [System.Windows.Controls.TextBlock]::new()
@@ -168,7 +169,7 @@
     foreach ($name in @(
         'Initialize-GraphWorker','Start-GraphOperation','Complete-GraphOperation','Get-OperationResultObject','Process-OperationOutput','Reset-InventoryControls',
         'Get-DemoInventory','Open-SelectedDevicePortal','Cancel-PendingRecoveryAction','Set-InventoryLoadingState','Set-AuthenticationDisplay',
-        'Update-DetailPanel','Update-FilteredCount','Get-DeviceFilter','Sync-RecoveryKeySearch','Refresh-DeviceFilter',
+        'Update-DetailPanel','Update-FilteredCount','Get-DeviceFilter','Sync-RecoveryKeySearch','Refresh-DeviceFilter','Complete-DeviceSearch',
         'Set-DeviceInventory','Get-SelectedDevice','Clear-SecretDisplay','Update-ClipboardStatusForSelection',
         'Set-PasswordStatus','Set-BitLockerStatus','Set-RecoveryTab','Update-BitLockerSelection',
         'Update-OperationControls','Restore-SecretActionControls','Set-SecretActionBusy','Set-RecoveryActionFocus','Request-SecretAction'
@@ -248,10 +249,20 @@
         # The two demo key IDs share the first eight characters. A search for
         # the older record must not leave the newest key armed on the same row.
         $BitLockerKeySelector.SelectedIndex=0
+        Set-RecoveryTab -Tab LAPS
+        $lapsPeer=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($LapsTabButton)
+        $keyPeer=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($BitLockerTabButton)
+        $lapsActive=$lapsPeer.GetItemStatus() -eq 'Selected' -and $keyPeer.GetItemStatus() -eq ''
+        $DetailPanel.ScrollToEnd()
+        Update-SelectionLayout
         $SearchBox.Text=$keyId.ToUpperInvariant()
         & $applySearch
         Assert-True -Condition ($script:ActiveRecoveryTab -eq 'BitLocker' -and $BitLockerKeySelector.SelectedItem.Id -eq $keyId -and
             $BitLockerKeyIdText.Text -eq "ID $keyId" -and $CopyRecoveryKeyButton.IsEnabled) -Name 'Full key ID search selects the exact record and disambiguates duplicate prefixes'
+        Update-SelectionLayout
+        $idTop=$BitLockerKeyIdText.TranslatePoint([Windows.Point]::new(0,0),$DetailPanel).Y
+        Assert-True -Condition ($idTop -ge 0 -and $idTop+$BitLockerKeyIdText.ActualHeight -le $DetailPanel.ActualHeight) -Name 'A same-device search scrolls the matching identifier into view'
+        Assert-True -Condition ($lapsActive -and $keyPeer.GetItemStatus() -eq 'Selected' -and $lapsPeer.GetItemStatus() -eq '') -Name 'Automation reports the active recovery method as a search changes the copy shortcut target'
         $BitLockerKeySelector.SelectedIndex=0
         $manualId=$BitLockerKeySelector.SelectedItem.Id
         Set-RecoveryTab -Tab LAPS
@@ -308,12 +319,29 @@
         $BitLockerKeyText.Text='synthetic'
         Set-InventoryLoadingState
         Assert-True -Condition ($null -eq $script:CurrentBitLockerKey -and $BitLockerKeyText.Text -ne 'synthetic' -and -not $RevealRecoveryKeyButton.IsEnabled) -Name 'Refresh hides recovery data before disabling the Hide action'
+        $AccountNameText.Text='DemoLocalAdmin'
+        Clear-SecretDisplay
+        Restore-SecretActionControls
+        Assert-True -Condition ($CopyAccountButton.IsEnabled -and $AccountNameText.Text -eq 'DemoLocalAdmin') -Name 'Hiding the password keeps the username available in the same session'
+        & {
+            function Clear-SecretVerificationState { }
+            function Clear-AuthenticationClipboard { param([switch]$NonBlocking) }
+            $hook=$mainAst.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$sessionMessageHook'},$true)
+            . ([scriptblock]::Create($hook.Extent.Text))
+            $handled=$false
+            $null=$sessionMessageHook.Invoke([IntPtr]::Zero,0x02B1,[IntPtr]7,[IntPtr]::Zero,[ref]$handled)
+            Restore-SecretActionControls
+            Assert-True -Condition (-not $CopyAccountButton.IsEnabled -and $AccountNameText.Text -eq 'Account name not loaded') -Name 'A simulated lock forgets a retrieved username even after its password was hidden'
+        }
+        $AccountNameText.Text='DemoLocalAdmin'
         $script:RevealedSecretKind='LAPS'
         $script:CurrentCredential=[pscustomobject]@{Password='synthetic'}
         $PasswordText.Text='synthetic'
         Set-AuthenticationDisplay -SignedIn $false -Text 'Connecting...'
         Assert-True -Condition ($null -eq $script:CurrentCredential -and $PasswordText.Text -ne 'synthetic') -Name 'Reconnecting removes any visible password behind the sign-in overlay'
 
+        Restore-SecretActionControls
+        Assert-True -Condition (-not $CopyAccountButton.IsEnabled -and $AccountNameText.Text -eq 'Account name not loaded') -Name 'Reconnect cannot revive a username from the old connection'
         $SearchBox.Text='no match'
         & $applySearch
         Assert-True -Condition ($null -eq $DeviceGrid.SelectedItem -and $null -eq $DeviceGrid.CurrentItem -and $BitLockerKeySelector.Items.Count -eq 0 -and $BitLockerKeyIdText.Text -eq '' -and
@@ -366,6 +394,31 @@
         & $keys $window $shortcut
         Assert-True -Condition ($CopyRecoveryKeyButton.IsEnabled -and $RevealRecoveryKeyButton.IsEnabled -and
             $script:Actions.Count -eq $priorActions+1) -Name 'Selecting the replacement explicitly restores the keyboard action'
+
+        # A queued search must resolve against the records it was typed for.
+        $priorActions=$script:Actions.Count
+        $SearchBox.Clear()
+        & $applySearch
+        $SearchBox.Text=$replacement.id.Substring(0,8)
+        $rotated=if ($replacement.id -eq $unique.id) { $additional } else { $unique }
+        Set-DeviceInventory @(Merge-IntuneLapsDeviceData -BitLockerMetadata @($rotated))
+        Restore-SecretActionControls
+        if ($searchDebounceTimer.IsEnabled) { & $applySearch }
+        & $keys $window $shortcut
+        Assert-True -Condition ($script:Actions.Count -eq $priorActions -and $DetailPanel.IsEnabled -and
+            $BitLockerKeySelector.IsEnabled -and $null -eq $BitLockerKeySelector.SelectedItem -and
+            -not $RevealRecoveryKeyButton.IsEnabled) -Name 'A refresh during search debounce cannot silently arm a replacement with the same prefix'
+
+        $SearchBox.Clear()
+        & $applySearch
+        Set-DeviceInventory @(Merge-IntuneLapsDeviceData -BitLockerMetadata @($unique,$additional))
+        $BitLockerKeySelector.SelectedIndex=0
+        $targetId=$BitLockerKeySelector.Items[1].Id
+        $SearchBox.Text=$targetId
+        Set-DeviceInventory @(Merge-IntuneLapsDeviceData -BitLockerMetadata @($unique,$additional))
+        Restore-SecretActionControls
+        Assert-True -Condition (-not $searchDebounceTimer.IsEnabled -and $DetailPanel.IsEnabled -and
+            $CopyRecoveryKeyButton.IsEnabled -and $BitLockerKeySelector.SelectedItem.Id -eq $targetId) -Name 'Refresh honors an in-progress exact search for another existing record once'
 
         # Bind the actual worker result to the same grid. Use an isolated
         # runspace with module auto-loading disabled and only synthetic data.
@@ -433,6 +486,30 @@
             if ($null -ne $script:GraphPowerShell) { $script:GraphPowerShell.Dispose() }
             if ($null -ne $script:GraphRunspace) { $script:GraphRunspace.Dispose() }
             $script:GraphPowerShell=$script:GraphRunspace=$null
+        }
+
+        # Invoke the real header through UI Automation. Unshown windows omit
+        # the presenter from the root automation tree, so find its live peer.
+        function Find-ColumnHeaders($node) {
+            if ($node -is [Windows.Controls.Primitives.DataGridColumnHeadersPresenter]) { return $node }
+            for ($i=0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node); $i++) {
+                $child=Find-ColumnHeaders ([Windows.Media.VisualTreeHelper]::GetChild($node,$i))
+                if ($null -ne $child) { return $child }
+            }
+        }
+        Set-DeviceInventory (Get-DemoInventory)
+        Update-SelectionLayout
+        $headers=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement((Find-ColumnHeaders $DeviceGrid))
+        foreach ($direction in @('ascending','descending')) {
+            $header=$headers.GetChildren()[0]
+            $invoke=$header.GetPattern([Windows.Automation.Peers.PatternInterface]::Invoke)
+            ([Windows.Automation.Provider.IInvokeProvider]$invoke).Invoke()
+            Update-SelectionLayout
+            $status=$header.GetItemStatus()
+            Set-DeviceInventory (Get-DemoInventory)
+            Update-SelectionLayout
+            Assert-True -Condition ($status -eq "Sorted $direction" -and $headers.GetChildren()[0].GetItemStatus() -eq $status -and
+                $script:DeviceView.SortDescriptions[0].Direction -eq $direction) -Name "The column header reports the actual $direction sort before and after refresh"
         }
     }
     finally {

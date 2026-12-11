@@ -18,11 +18,11 @@
         }
     }
     function Send-ScrollFixtureWheel {
-        param([int]$Delta=-120)
+        param([int]$Delta=-120,[switch]$DeferLayout)
         $wheel=[Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice,0,$Delta)
         $wheel.RoutedEvent=[Windows.Input.Mouse]::PreviewMouseWheelEvent
         $DeviceGrid.RaiseEvent($wheel)
-        Flush-ScrollLayout
+        if (-not $DeferLayout) { Flush-ScrollLayout }
         return $wheel.Handled
     }
     try {
@@ -43,6 +43,15 @@
             $handled=Send-ScrollFixtureWheel
             Assert-True -Condition (-not $withoutViewerHandled -and -not [object]::ReferenceEquals($oldViewer,$viewer) -and $handled -and $viewer.VerticalOffset -gt $before) -Name "Wheel survives visual-template rebuild $cycle and does not swallow input while the viewer is absent"
         }
+        $start=$viewer.VerticalOffset
+        for($j=0;$j -lt 12;$j++){ $null=Send-ScrollFixtureWheel -Delta -10 -DeferLayout }
+        Flush-ScrollLayout
+        Assert-Equal -Actual ($viewer.VerticalOffset-$start) -Expected 36 -Name 'A burst of fractional wheel input moves as far as a single detent'
+        $null=Send-ScrollFixtureWheel -DeferLayout
+        $viewer.ScrollToVerticalOffset(396)
+        $scrollWindow.Content.UpdateLayout()
+        $null=Send-ScrollFixtureWheel
+        Assert-Equal -Actual $viewer.VerticalOffset -Expected 432 -Name 'A completed scrollbar move supersedes the queued wheel destination even before dispatcher idle'
         $viewer.ScrollToVerticalOffset(144)
         Flush-ScrollLayout
         $null=Send-ScrollFixtureWheel -Delta 120
@@ -55,8 +64,9 @@
         Assert-True -Condition (-not (Send-ScrollFixtureWheel -Delta 0)) -Name 'Zero-delta wheel input is not swallowed'
         $viewer=Find-DeviceScrollViewer $DeviceGrid
         $viewer.ScrollToEnd();Flush-ScrollLayout
-        $null=Send-ScrollFixtureWheel
-        Assert-True -Condition ($viewer.VerticalOffset -le $viewer.ScrollableHeight) -Name 'Wheel movement remains bounded at the bottom of the list'
+        $null=Send-ScrollFixtureWheel -DeferLayout
+        $null=Send-ScrollFixtureWheel -Delta 120
+        Assert-Equal -Actual ($viewer.ScrollableHeight-$viewer.VerticalOffset) -Expected 36 -Name 'Reversing at the lower boundary immediately moves up a full detent'
     }
     finally {$scrollWindow.Close()}
 }

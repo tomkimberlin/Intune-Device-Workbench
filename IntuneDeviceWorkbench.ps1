@@ -289,7 +289,8 @@ function Set-AuthenticationDisplay {
     )
 
     $script:IsSignedIn = $SignedIn
-    if (-not $SignedIn -and ($null -ne $script:CurrentCredential -or $null -ne $script:CurrentBitLockerKey)) { Clear-SecretDisplay }
+    if (-not $SignedIn -and ($null -ne $script:CurrentCredential -or $null -ne $script:CurrentBitLockerKey -or
+        $AccountNameText.Text -ne 'Account name not loaded')) { Clear-SecretDisplay -ForgetAccount }
     $AuthStatusText.Text = $Text
     $AuthDot.Fill = if ($SignedIn) { '#22A06B' } else { '#94A3B8' }
     $SignInButton.Content = if ($SignedIn) { 'Reconnect' } else { 'Sign in' }
@@ -353,9 +354,15 @@ function Set-BitLockerStatus {
 function Clear-SecretDisplay {
     param(
         [switch]$PreservePasswordStatus,
-        [switch]$PreserveBitLockerStatus
+        [switch]$PreserveBitLockerStatus,
+        [switch]$ForgetAccount
     )
 
+    # A normal Hide keeps the retrieved username usable for the same login.
+    if ($ForgetAccount) {
+        $AccountNameText.Text = 'Account name not loaded'
+        $CopyAccountButton.IsEnabled = $false
+    }
     $script:RevealedSecretKind = $null
     if ($null -ne $script:CurrentCredential) {
         $passwordProperty = $script:CurrentCredential.PSObject.Properties['Password']
@@ -698,7 +705,7 @@ function Restore-SecretActionControls {
     $lapsAvailable = $script:IsSignedIn -and $null -ne $selected -and [bool]$selected.LapsAvailable
     $bitLockerAvailable = $script:IsSignedIn -and $null -ne $selected -and [bool]$selected.BitLockerAvailable -and $null -ne $BitLockerKeySelector.SelectedItem
     $CopyDeviceDetailsButton.IsEnabled = $null -ne $selected
-    $CopyAccountButton.IsEnabled = $null -ne $selected -and
+    $CopyAccountButton.IsEnabled = $lapsAvailable -and
         -not [string]::IsNullOrWhiteSpace($AccountNameText.Text) -and $AccountNameText.Text -ne 'Account name not loaded'
     $CopyPasswordButton.IsEnabled = $lapsAvailable
     $RevealPasswordButton.IsEnabled = $lapsAvailable
@@ -1141,6 +1148,8 @@ function Set-RecoveryTab {
     }
     $script:ActiveRecoveryTab = $Tab
     $isLaps = $Tab -eq 'LAPS'
+    [Windows.Automation.AutomationProperties]::SetItemStatus($LapsTabButton, $(if ($isLaps) { 'Selected' } else { '' }))
+    [Windows.Automation.AutomationProperties]::SetItemStatus($BitLockerTabButton, $(if ($isLaps) { '' } else { 'Selected' }))
     $LapsRecoveryPanel.Visibility = if ($isLaps) { 'Visible' } else { 'Collapsed' }
     $BitLockerRecoveryPanel.Visibility = if ($isLaps) { 'Collapsed' } else { 'Visible' }
 
@@ -1188,10 +1197,8 @@ function Update-BitLockerSelection {
 }
 
 function Update-DetailPanel {
-    Clear-SecretDisplay
+    Clear-SecretDisplay -ForgetAccount
     $selected = Get-SelectedDevice
-    $AccountNameText.Text = 'Account name not loaded'
-    $CopyAccountButton.IsEnabled = $false
     if ($null -eq $selected) {
         $NoSelectionPanel.Visibility = 'Visible'
         $DetailPanel.Visibility = 'Collapsed'
@@ -1337,6 +1344,8 @@ function Get-DeviceFilter {
 }
 
 function Sync-RecoveryKeySearch {
+    param([switch]$ShowMatch)
+
     # Search indexes key IDs as well as device metadata. The selected device
     # may not change, so SelectionChanged alone cannot select the matched key.
     $query = $SearchBox.Text.Trim()
@@ -1347,6 +1356,7 @@ function Sync-RecoveryKeySearch {
         if ($null -ne $match) {
             $BitLockerKeySelector.SelectedIndex = -1
             Set-RecoveryTab -Tab BitLocker
+            if ($ShowMatch) { $BitLockerKeySelector.BringIntoView() }
             return
         }
         $match = $key
@@ -1354,6 +1364,7 @@ function Sync-RecoveryKeySearch {
     if ($null -ne $match) {
         $BitLockerKeySelector.SelectedItem = $match
         Set-RecoveryTab -Tab BitLocker
+        if ($ShowMatch) { $BitLockerKeyIdText.BringIntoView() }
     }
 }
 
@@ -1374,9 +1385,24 @@ function Refresh-DeviceFilter {
     $DeviceGrid.CurrentItem = $DeviceGrid.SelectedItem
 }
 
+function Complete-DeviceSearch {
+    $searchDebounceTimer.Stop()
+    $previous = $DeviceGrid.SelectedItem
+    Refresh-DeviceFilter
+    # A changed row already synchronized its key and showed the new device
+    # identity. For a match on this row, bring the identifier or picker into view.
+    if ($null -ne $previous -and $previous -eq $DeviceGrid.SelectedItem) {
+        Sync-RecoveryKeySearch -ShowMatch
+    }
+    $DetailPanel.IsEnabled = $true
+}
+
 function Set-DeviceInventory {
     param([Parameter(Mandatory)][AllowEmptyCollection()][M365Workbench.DeviceRow[]]$Devices)
 
+    # Resolve an in-flight search on the original snapshot. Otherwise a
+    # late tick can select a replacement after we deliberately cleared it.
+    if ($searchDebounceTimer.IsEnabled) { Complete-DeviceSearch }
     $previousDevice = Get-SelectedDevice
     $previousTab = $script:ActiveRecoveryTab
     $previousKeyId = if ($null -ne $BitLockerKeySelector.SelectedItem) { $BitLockerKeySelector.SelectedItem.Id }
@@ -1856,7 +1882,7 @@ function Complete-GraphOperation {
         if ($operationName -eq 'Authenticate' -or $connectionLost) {
             Clear-AuthenticationClipboard
             Clear-SecretVerificationState
-            Clear-SecretDisplay
+            Clear-SecretDisplay -ForgetAccount
             $connectionText = switch ($failureCategory) {
                 'Authentication' { 'Sign-in required' }
                 'Connectivity' { 'Connection unavailable' }
@@ -1915,7 +1941,7 @@ function Complete-GraphOperation {
                 $result.ConnectionVerified -isnot [bool] -or -not $result.ConnectionVerified) {
                 $script:AuthenticationVerificationGeneration = $null
                 Clear-SecretVerificationState
-                Clear-SecretDisplay
+                Clear-SecretDisplay -ForgetAccount
                 Set-AuthenticationDisplay -SignedIn $false -Text 'Connection not verified'
                 $SignInButton.Content = 'Retry connection'
                 Restore-SecretActionControls
@@ -2080,12 +2106,7 @@ function Save-WindowPreview {
 
 $searchDebounceTimer = [System.Windows.Threading.DispatcherTimer]::new()
 $searchDebounceTimer.Interval = [TimeSpan]::FromMilliseconds(150)
-$searchDebounceTimer.Add_Tick({
-    $searchDebounceTimer.Stop()
-    Refresh-DeviceFilter
-    Sync-RecoveryKeySearch
-    $DetailPanel.IsEnabled = $true
-})
+$searchDebounceTimer.Add_Tick({ Complete-DeviceSearch })
 $SearchBox.Add_TextChanged({
     $SearchHint.Visibility = if ([string]::IsNullOrEmpty($SearchBox.Text) -and -not $SearchBox.IsKeyboardFocusWithin) { 'Visible' } else { 'Collapsed' }
     $ClearSearchButton.Visibility = if ([string]::IsNullOrEmpty($SearchBox.Text)) { 'Collapsed' } else { 'Visible' }
@@ -2129,7 +2150,10 @@ $DeviceGrid.Add_PreviewMouseWheel({
 
     # Templates can be rebuilt during a long-running session. Never retain a
     # visual child: an old viewer still accepts commands but no longer moves rows.
-    $viewer = Find-DeviceScrollViewer -Parent $DeviceGrid
+    $viewer = $DeviceGrid.Template?.FindName('DG_ScrollViewer', $DeviceGrid)
+    if ($viewer -isnot [Windows.Controls.ScrollViewer]) {
+        $viewer = Find-DeviceScrollViewer -Parent $DeviceGrid
+    }
     if ($null -eq $viewer -or $viewer.ScrollableHeight -le 0) {
         return
     }
@@ -2139,7 +2163,18 @@ $DeviceGrid.Add_PreviewMouseWheel({
     $pixelsPerDetent = [double]$DeviceGrid.RowHeight * 0.75
     $scrollDelta = ([double]$eventArgs.Delta / 120.0) * $pixelsPerDetent
     $maximumOffset = $viewer.ScrollableHeight
-    $targetOffset = [Math]::Max(0.0, [Math]::Min($maximumOffset, $viewer.VerticalOffset - $scrollDelta))
+    # WPF queues offsets until layout. Accumulate a burst on the live
+    # viewer only, and honor a completed scrollbar or keyboard move.
+    $offset = $viewer.VerticalOffset
+    if ($null -eq $viewer.Tag) {
+        $null = $viewer.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Loaded,
+            [Action[Windows.DependencyProperty]]$viewer.ClearValue, [Windows.FrameworkElement]::TagProperty)
+    }
+    elseif (-not $viewer.IsArrangeValid) {
+        $offset = [double]$viewer.Tag
+    }
+    $targetOffset = [Math]::Max(0.0, [Math]::Min($maximumOffset, $offset - $scrollDelta))
+    $viewer.Tag = $targetOffset
     $viewer.ScrollToVerticalOffset($targetOffset)
     $eventArgs.Handled = $true
 })
@@ -2162,7 +2197,7 @@ $CopyRecoveryKeyButton.Add_Click({ Invoke-BitLockerAction -Action 'Copy' })
 $RevealRecoveryKeyButton.Add_Click({ Invoke-BitLockerAction -Action 'Reveal' })
 $CopyAccountButton.Add_Click({
     # Do not let a late recovery Copy overwrite a newer username copy.
-    if ($null -eq (Get-SelectedDevice) -or $null -ne $script:CurrentOperation -or
+    if (-not $script:IsSignedIn -or $null -eq (Get-SelectedDevice) -or $null -ne $script:CurrentOperation -or
         $null -ne $script:PendingSecretRequest -or $null -ne $script:LocalVerificationTask) { return }
     if (-not [string]::IsNullOrWhiteSpace($AccountNameText.Text) -and $AccountNameText.Text -ne 'Account name not loaded') {
         try {
@@ -2407,7 +2442,7 @@ $sessionMessageHook = [System.Windows.Interop.HwndSourceHook]{
     # WM_WTSSESSION_CHANGE: console/remote disconnect, logoff, SessionLock.
     if ($message -eq 0x02B1 -and $wParam.ToInt32() -in @(2, 4, 6, 7)) {
         Clear-SecretVerificationState
-        Clear-SecretDisplay
+        Clear-SecretDisplay -ForgetAccount
         Clear-AuthenticationClipboard -NonBlocking
     }
     return [IntPtr]::Zero
@@ -2424,7 +2459,7 @@ $window.Add_Closing({
         # The request to close still ends verification and any visible reveal.
         $eventArgs.Cancel = $true
         Clear-SecretVerificationState
-        Clear-SecretDisplay
+        Clear-SecretDisplay -ForgetAccount
         Show-Toast -Message 'Clipboard is busy. Secure cleanup will retry; close the app again in a moment.' -Kind Error
         return
     }
@@ -2441,7 +2476,7 @@ $window.Add_Closed({
     $searchDebounceTimer.Stop()
     $pollTimer.Stop()
     Clear-SecretVerificationState
-    Clear-SecretDisplay
+    Clear-SecretDisplay -ForgetAccount
     try { $null = [M365Workbench.Security.SecureClipboard]::ClearIfUnchanged() } catch { }
     if ($null -ne $script:GraphPowerShell) {
         if ($null -ne $script:CurrentOperation -and $null -ne $script:CurrentOperation.AsyncResult -and -not $script:CurrentOperation.AsyncResult.IsCompleted) {
