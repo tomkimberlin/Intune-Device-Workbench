@@ -1983,7 +1983,7 @@ function Complete-GraphOperation {
             Start-InventoryLoad
         }
         'Inventory' {
-            Set-DeviceInventory -Devices @($result.Devices)
+            Set-DeviceInventory -Devices $result.Devices
             Reset-InventoryControls
             Set-AppStatus -Message "Ready — updated $(([DateTimeOffset]$result.LoadedAt).ToLocalTime().ToString('h:mm tt'))"
         }

@@ -505,8 +505,11 @@
             Set-InventoryLoadingState
             $null=Start-GraphOperation -Name Inventory -Arguments @($modulePath)
             if (-not $script:CurrentOperation.AsyncResult.AsyncWaitHandle.WaitOne(10000)) { throw 'Synthetic inventory worker timed out.' }
+            $workerRows=$script:CurrentOperation.Output[0].Devices
             Process-OperationOutput
             Update-SelectionLayout
+            Assert-True -Condition ($workerRows -is [M365Workbench.DeviceRow[]] -and
+                [object]::ReferenceEquals($workerRows,$DeviceGrid.ItemsSource.SourceCollection)) -Name 'The grid binds the typed worker snapshot without copying the rows'
             Assert-True -Condition ($DeviceGrid.Items.Count -eq 2 -and $DeviceGrid.SelectedIndex -eq 1 -and
                 $DeviceGrid.CurrentItem.EntraDeviceId -eq $unique.deviceId -and $DetailDeviceName.Text -eq 'DEMO-DEVICE-AFTER' -and
                 $DetailPrimaryUser.Text -eq 'Assigned User' -and $DeviceGrid.CurrentItem.IntuneDeviceId -ne $enrollment.id) -Name 'The real worker and grid keep the same device and update the assignment after re-enrollment'

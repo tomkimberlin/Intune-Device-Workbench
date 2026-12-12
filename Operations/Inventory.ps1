@@ -37,11 +37,12 @@ try {
     $stage = 'Entra device inventory'
     $entraDevices = @(Invoke-PagedGraphGet -Uri $entraUri)
     $stage = 'inventory matching'
-    $rows = @(Merge-IntuneLapsDeviceData -CurrentManagedDevices $currentManagedDevices -LapsMetadata $lapsMetadata -BitLockerMetadata $bitLockerMetadata -EntraDevices $entraDevices -PrimaryUsersByManagedDeviceId $primaryUsers)
-
     [pscustomobject]@{
         Kind = 'InventoryResult'
-        Devices = $rows
+        # Keep the sorted snapshot typed through the worker handoff and WPF binding.
+        Devices = [M365Workbench.InventoryIndex]::Join(
+            $currentManagedDevices, $lapsMetadata, $entraDevices, $bitLockerMetadata, $primaryUsers
+        ).ToArray()
         LoadedAt = [DateTimeOffset]::Now
     }
 }
